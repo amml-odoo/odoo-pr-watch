@@ -3,7 +3,7 @@
 Each release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes are the section below. The
 dashboard's update banner links to that release.
 
-## Unreleased
+## 0.4.0 - 2026-12-18
 
 ### Added
 
