@@ -25,10 +25,8 @@ command -v notify-send                 # optional, for notifications; missing: s
 
 ### 2. Install
 
-Replace `OWNER` with the GitHub account or organisation that hosts this repository; ask if you do not know it.
-
 ```sh
-uv tool install git+ssh://git@github.com/OWNER/prwatch.git
+uv tool install git+https://github.com/amml-odoo/odoo-pr-watch
 prwatch --version                      # expect "prwatch 0.2.0" or newer
 ```
 
