@@ -17,6 +17,7 @@ from prwatch.config import Config, ConfigError
 from prwatch.dashboard import dashboard
 from prwatch.github import GitHubError
 from prwatch.poller import NudgeError, Poller
+from prwatch.puns import DailyPun
 from prwatch.store import Store
 from prwatch.updates import UpdateError, Updater
 
@@ -33,6 +34,7 @@ MAX_SNOOZE_DAYS = 90
 MAX_NUDGE_LENGTH = 2000
 NUDGE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/nudge$")
 SNOOZE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/snooze$")
+IGNORE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/ignored-checks$")
 SETTINGS_PATH = re.compile(r"^/api/config$")
 
 
@@ -59,6 +61,7 @@ class App:
     config_path: Path | None = None
     on_config_change: Callable[[Config, Config], None] = _ignore_change
     updater: Updater | None = None
+    puns: DailyPun | None = None
     _poll_thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _poll_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -77,11 +80,13 @@ class App:
             ("POST", NUDGE_PATH, self.nudge),
             ("PUT", SNOOZE_PATH, self.snooze),
             ("DELETE", SNOOZE_PATH, self.unsnooze),
+            ("PUT", IGNORE_PATH, self.ignore_check),
         )
 
     def state(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         version = self.updater.status() if self.updater else {"current": __version__, "latest": None}
-        return dashboard(store, self.config, self.clock()) | {"polling": self.polling, "version": version}
+        pun = self.puns.current() if self.puns and self.config.daily_pun == "on" else None
+        return dashboard(store, self.config, self.clock()) | {"polling": self.polling, "version": version, "pun": pun}
 
     def update(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         if self.updater is None:
@@ -153,6 +158,15 @@ class App:
         until = to_iso(now + timedelta(days=days)) if days else None
         if not store.snooze(params["pr_id"], until, to_iso(now)):
             raise HttpError(HTTPStatus.NOT_FOUND, "No open pull request with this id")
+        return self.state(store, params, body)
+
+    def ignore_check(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        name, ignored = body.get("check"), body.get("ignored")
+        if not isinstance(name, str) or not name or not isinstance(ignored, bool):
+            raise HttpError(HTTPStatus.BAD_REQUEST, "check must be a name and ignored true or false")
+        if not store.set_check_ignored(params["pr_id"], name, ignored):
+            raise HttpError(HTTPStatus.NOT_FOUND, "No failed check with this name on the pull request's last commit")
+        self.poll(store, params, body)
         return self.state(store, params, body)
 
     def unsnooze(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:

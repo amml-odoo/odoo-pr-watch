@@ -18,7 +18,7 @@ function waitingOn(pr) {
 }
 
 const DETAILS = {
-  failing: (pr) => pr.checks.filter((check) => FAILED.has(check.state)).map((check) => check.name).join(", "),
+  failing: (pr) => pr.checks.filter((check) => FAILED.has(check.state) && !check.ignored).map((check) => check.name).join(", "),
   changes: (pr) => pr.reviewers.filter((reviewer) => reviewer.state === "changes").map((reviewer) => reviewer.login).join(", "),
   reply: (pr) => pr.reply_from,
   waiting: waitingOn,

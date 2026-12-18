@@ -11,14 +11,44 @@ from typing import Any
 
 from prwatch.clock import from_iso, to_iso, utcnow
 from prwatch.config import Config
-from prwatch.github import GitHubError, PullRequestSource
-from prwatch.models import GROUP_TITLES, Action, BackToYou, Check, PullRequest, Reply, ReviewerState, Role
+from prwatch.github import GitHubError, PullRequestSource, is_rate_limit
+from prwatch.models import GROUP_TITLES, Action, BackToYou, PullRequest, Reply, ReviewerState, Role
 from prwatch.notifier import Notification, NotificationAction, Notifier
 from prwatch.rules import classify, fingerprint
 from prwatch.store import Store
 
 log = logging.getLogger(__name__)
 SCHEDULER_SLACK = timedelta(seconds=30)
+FAILURE_ALERT_AFTER = 3
+BACKOFF_FIRST = timedelta(minutes=2)
+BACKOFF_MAX = timedelta(hours=1)
+RETENTION = timedelta(days=90)
+FIRST_CHECKS_WINDOW = timedelta(minutes=30)
+STREAK_WINDOW = 50
+
+
+class PollDeferred(GitHubError):
+    pass
+
+
+def failure_streak(store: Store, *, rate_limited_only: bool = False) -> list[dict[str, Any]]:
+    streak = []
+    for poll in store.recent_polls(STREAK_WINDOW):
+        if poll["ok"] or (rate_limited_only and not is_rate_limit(poll["error"])):
+            break
+        streak.append(poll)
+    return streak
+
+
+def backoff_until(store: Store) -> datetime | None:
+    streak = failure_streak(store, rate_limited_only=True)
+    if not streak:
+        return None
+    return from_iso(streak[0]["ts"]) + min(BACKOFF_FIRST * 2 ** (len(streak) - 1), BACKOFF_MAX)
+
+
+def _local_time(value: datetime) -> str:
+    return value.astimezone().strftime("%H:%M")
 
 
 @dataclass
@@ -71,11 +101,16 @@ class Poller:
         self.clock = clock
 
     def due(self) -> tuple[bool, str]:
+        until = backoff_until(self.store)
+        if until and self.clock() < until:
+            return False, f"GitHub rate limit, next try after {_local_time(until)}"
         last = self.store.last_poll()
         if last is None or not last["ok"]:
             return True, "no recent successful poll"
         if self.store.has_running_checks():
             return True, "checks are running"
+        if self.store.awaiting_first_checks(to_iso(self.clock() - FIRST_CHECKS_WINDOW)):
+            return True, "waiting for checks after a push"
         elapsed = self.clock() - from_iso(last["ts"])
         idle = timedelta(minutes=self.config.idle_minutes)
         if elapsed >= idle - SCHEDULER_SLACK:
@@ -85,11 +120,17 @@ class Poller:
     def poll(self) -> PollResult:
         with exclusive_lock(self.config.db_path.with_suffix(".lock")):
             run = _Run(now=self.clock(), first_run=self.store.last_successful_poll_at() is None)
+            until = backoff_until(self.store)
+            if until and run.now < until:
+                raise PollDeferred(f"GitHub asked prwatch to slow down, next try after {_local_time(until)}")
+            failed_before = len(failure_streak(self.store))
             known = self.store.known_prs()
             try:
                 prs = self._fetch(known)
             except GitHubError as exc:
                 self.store.record_poll(run.stamp, ok=False, error=str(exc))
+                if failed_before + 1 == FAILURE_ALERT_AFTER:
+                    self.notifier.send(polling_failing(FAILURE_ALERT_AFTER, exc))
                 raise
             seen = {pr.id for pr in prs}
             missing = [row for pr_id, row in known.items() if row["open"] and pr_id not in seen]
@@ -99,6 +140,9 @@ class Poller:
                     self._process(run, pr, known.get(pr.id))
                 self._close_missing(run, missing, final_states)
                 self.store.record_poll(run.stamp, ok=True, pr_count=len(prs))
+                self.store.prune(to_iso(run.now - RETENTION))
+            if failed_before >= FAILURE_ALERT_AFTER:
+                run.outbox.append(polling_again(failed_before))
             run.result.open = len(prs)
         for notification in run.outbox:
             self.notifier.send(notification)
@@ -150,6 +194,11 @@ class Poller:
             return None
 
     def _process(self, run: _Run, pr: PullRequest, previous: Any) -> None:
+        pr = replace(pr, head_at=_pushed_at(pr, previous))
+        ignored = self.store.ignored_checks(pr.id, pr.head_sha)
+        if ignored:
+            checks = tuple(replace(check, ignored=check.name in ignored) for check in pr.checks)
+            pr = replace(pr, checks=checks)
         action = classify(pr)
         current = fingerprint(pr, action)
         old_states = self.store.check_states(pr.id, pr.head_sha)
@@ -189,8 +238,10 @@ class Poller:
         summary = ", ".join(f"{check.name} {check.state}" for check in finished)
         self.store.add_event(run.stamp, pr.id, "failure" if pr.failing_checks else "checks", f"{pr.label}: {summary}")
         run.result.finished += len(finished)
-        if not muted:
-            run.outbox.append(checks_finished(pr, finished))
+        new_failure = any(check.state.failed and not check.ignored for check in finished)
+        run_done_clean = not pr.pending_checks and not pr.failing_checks
+        if not muted and (new_failure or run_done_clean):
+            run.outbox.append(checks_finished(pr))
 
     def nudge(self, pr_id: str, login: str, body: str) -> str:
         row = self.store.open_pull_request(pr_id)
@@ -242,14 +293,32 @@ class Poller:
             run.result.closed += 1
 
 
-def checks_finished(pr: PullRequest, finished: Sequence[Check]) -> Notification:
+def polling_failing(count: int, error: GitHubError) -> Notification:
+    if is_rate_limit(str(error)):
+        hint = "GitHub is limiting requests. prwatch waits longer between tries and retries on its own."
+    else:
+        hint = "Check `gh auth status` in a terminal, then press Poll now on the dashboard."
+    return Notification(
+        "⚠️ prwatch can't poll GitHub",
+        f"The last {count} polls failed, so your board is not updating.\n{hint}\n{error}",
+        "critical",
+        "dialog-warning",
+    )
+
+
+def polling_again(failed: int) -> Notification:
+    return Notification("✅ prwatch is polling again", f"GitHub answered after {failed} failed polls.")
+
+
+def checks_finished(pr: PullRequest) -> Notification:
     failing, running = pr.failing_checks, pr.pending_checks
     if failing:
-        title = f"❌ {pr.label}: {', '.join(check.name for check in failing)} failing"
+        still = f" ({len(running)} still running)" if running else ""
+        title = f"❌ {pr.label}: {', '.join(check.name for check in failing)} failing{still}"
         urgency, icon = "critical", "dialog-error"
-    elif running:
-        title = f"⏳ {pr.label}: {len(finished)} finished, {len(running)} still running"
-        urgency, icon = "normal", "dialog-information"
+    elif any(check.ignored and check.state.failed for check in pr.checks):
+        title = f"✅ {pr.label}: checks passed, ignored failures aside"
+        urgency, icon = "normal", "emblem-ok-symbolic"
     else:
         title = f"✅ {pr.label}: all checks passed"
         urgency, icon = "normal", "emblem-ok-symbolic"
@@ -258,7 +327,7 @@ def checks_finished(pr: PullRequest, finished: Sequence[Check]) -> Notification:
     if build_url:
         actions.append(NotificationAction("build", "Open build", build_url))
     actions.append(NotificationAction("pr", "Open pull request", pr.url))
-    body = f"{pr.title}\n" + ", ".join(f"{check.name} {check.state}" for check in finished)
+    body = f"{pr.title}\n" + ", ".join(f"{check.name} {check.state}" for check in pr.checks)
     return Notification(title, body, urgency, icon, tuple(actions))
 
 
@@ -317,6 +386,14 @@ def pull_request_closed(label: str, title: str, url: str, state: str) -> Notific
         icon="emblem-ok-symbolic" if state == "merged" else "dialog-information",
         actions=(NotificationAction("default", "Open", url),),
     )
+
+
+def _pushed_at(pr: PullRequest, previous: Any) -> str:
+    if previous is None:
+        return pr.head_at
+    if previous["head_sha"] == pr.head_sha:
+        return previous["head_at"] or pr.head_at
+    return max(pr.head_at, previous["last_seen"] or "")
 
 
 def _saved_branch(row: Any) -> PullRequest:

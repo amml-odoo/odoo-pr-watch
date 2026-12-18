@@ -14,6 +14,7 @@ from prwatch.dashboard import dashboard
 from prwatch.github import GitHubClient, GitHubError
 from prwatch.notifier import DesktopNotifier, NullNotifier
 from prwatch.poller import Poller
+from prwatch.puns import DailyPun
 from prwatch.server import App, make_server
 from prwatch.store import Store
 from prwatch.terminal import render_status
@@ -58,7 +59,8 @@ def reschedule(previous: Config, current: Config) -> None:
 
 def cmd_ui(config: Config, args: argparse.Namespace) -> int:
     updater = Updater(detect_install(), config.db_path.parent, GitHubClient().tags)
-    app = App(config, build_poller, config_path=args.config, on_config_change=reschedule, updater=updater)
+    puns = DailyPun(config.db_path.parent / "pun.json")
+    app = App(config, build_poller, config_path=args.config, on_config_change=reschedule, updater=updater, puns=puns)
     server = make_server(app, port=args.port or config.port)
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"prwatch dashboard on {url}", flush=True)

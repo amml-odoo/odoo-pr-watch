@@ -60,6 +60,7 @@ Then open <http://127.0.0.1:8765/>.
 | Board never updates | `journalctl --user -u prwatch-poll.service -n 50` | `gh auth status`; then `prwatch install` from a shell where `gh` works |
 | "Last poll failed" on the dashboard | the message next to "Poll now" | usually `gh` authentication or network |
 | No desktop notifications | `command -v notify-send` | `sudo apt install libnotify-bin` |
+| "prwatch can't poll GitHub" notification | the error in the notification, or `journalctl --user -u prwatch-poll.service -n 50` | `gh auth status`; on a rate limit prwatch retries on its own |
 | Update banner shows "The last update failed" | the log in the banner, also in `~/.local/share/prwatch/update.log` | run the command shown in the banner in a terminal |
 | `Unknown keys in …config.toml` | `prwatch config` | fix the key name; the valid keys are listed under Configuration |
 
@@ -90,6 +91,7 @@ idle_minutes = 30         # otherwise a full poll at most this often
 stale_review_days = 3     # pending reviewers turn amber after this many days
 stale_pr_days = 14        # your pull requests with no activity get an "Idle" badge after this many days
 theme = "auto"            # "auto" follows your system; "light" or "dark" forces one
+daily_pun = "on"          # "off" hides the coding pun of the day
 task_url = "https://www.odoo.com/odoo/project.task/{task_id}"  # "" hides task links
 port = 8765
 ```
@@ -101,7 +103,7 @@ Each pull request lands in exactly one group, first match wins:
 | Group | Rule |
 |---|---|
 | Resolve merge conflicts | GitHub reports a conflict |
-| Fix failing checks | a check failed, errored or was cancelled |
+| Fix failing checks | a check failed, errored or was cancelled, and you did not ignore it (⊘) |
 | Address requested changes | a reviewer's latest review requests changes |
 | Reply to comments | someone commented after your last comment, review or commit |
 | Checks running | a check is still pending |
@@ -112,10 +114,28 @@ Each pull request lands in exactly one group, first match wins:
 | Review requested from you | from the review query |
 | Back to you | from the reviewed query: the author pushed commits or replied after your last review |
 
-Notifications fire when a check reaches a final state it did not have before on the same commit, when a
+A check notification fires as soon as a check fails, even while others still run; a passing result waits until
+every check on the commit has finished and sends one ✅. Notifications also fire when a
 pull request is merged or closed, when a review request reaches you (again), when someone is waiting for your
 reply and when a pull request you reviewed is back to you. The first poll only registers. Snoozed pull requests stay quiet: a date snooze until the date, a
 "something changes" snooze until the check results, reviewers, unresolved threads, comments or commit change.
+
+A pull request without checks shows **Waiting for checks** for 5 minutes after its last push, then a
+**No checks reported** flag: CI should have reported by then, so its configuration needs a look. The push
+time is the last commit's time, or the previous poll's time when prwatch sees a new commit arrive, so a push
+of an old commit is not flagged at once. While a fresh push of yours has no checks, polls run at the fast
+interval for up to 30 minutes.
+
+The ⊘ button next to a failed check ignores that failure on the pull request's last commit: the check shows
+greyed out with Undo, the pull request moves to the group it would be in without that failure, and a failure
+of that check no longer sends ❌. A push clears it, since the new commit runs the checks again. The board
+updates after a background poll that starts with the click.
+
+When 3 polls in a row fail, a notification says the board stopped updating and why; another one follows when
+a poll works again. When GitHub limits requests, prwatch waits 2 minutes before the next poll, doubling up
+to an hour while GitHub keeps refusing; the dashboard shows the time of the next try. Review threads,
+commits and checks past the first 100 are fetched with follow-up queries. Closed pull requests, events and
+poll records older than 90 days are deleted after each successful poll.
 
 "Waiting for your reply" counts comments, review comments on unresolved threads and reviews with text from
 anyone but you or a bot, newer than your own last comment, review or commit.
@@ -136,6 +156,12 @@ On the dashboard:
 Task links come from the pull request's commit headlines (`[ADD][6815122] module: …` or `[6815122][ADD] …`),
 newest commit first, so a pull request spanning several tasks links each of them. Hovering a task link lists
 that task's commit headlines. The branch name and the title are not used.
+
+Reviewers on leave get a 🌴 on their badge, with their return date on hover. The status comes from the
+GitHub Reviewer Leave Status browser extension, which looks it up on odoo.com with your own browser session.
+The dashboard asks the extension through `window.postMessage`, refreshes each reviewer every 30 minutes, and
+shows nothing when the extension is missing or you are logged out of odoo.com. prwatch itself never contacts
+odoo.com.
 
 ## Layout
 
@@ -159,12 +185,13 @@ tests/           pytest suite with fakes for GitHub and notifications
 
 | Method | Path | Body |
 |---|---|---|
-| GET | `/api/state` | Includes `"polling": true` while a dashboard poll runs, and `version` with the newest release when one is out |
+| GET | `/api/state` | Includes `"polling": true` while a dashboard poll runs, `version` with the newest release when one is out, `backoff_until` while GitHub is limiting requests, and `pun` (null when turned off) |
 | POST | `/api/update` | Installs the newest release in a `prwatch-update` systemd unit, then runs `prwatch install`, which restarts the dashboard; 409 when no update can be installed from here |
 | POST | `/api/poll` | Starts a poll in the background and returns `{"polling": true}` at once; a second call while it runs starts nothing |
 | PUT | `/api/prs/{id}/snooze` | `{"days": 1..90}` or `{"days": null}` for "until something changes" |
 | POST | `/api/prs/{id}/nudge` | `{"login": "alice", "body": "@alice …"}`; posts a GitHub comment |
 | DELETE | `/api/prs/{id}/snooze` | |
+| PUT | `/api/prs/{id}/ignored-checks` | `{"check": "ci/security", "ignored": true}`; only a failed check on the last commit; starts a poll; `false` counts it again |
 | GET | `/api/config` | |
 | PUT | `/api/config` | `{"values": {"stale_review_days": 5}}`; invalid values return 400 with `errors` per key |
 
@@ -172,7 +199,8 @@ Writes are refused from other origins.
 
 ## Contributing
 
-Work on a branch, then open a pull request.
+Work on a branch, then open a pull request. `main` is never force-pushed and published commits are never
+amended or squashed: other clones, open pull requests and release tags all point into its history.
 
 ```sh
 uv sync                                # dev environment with pytest and ruff
@@ -191,8 +219,10 @@ All three must pass before a pull request. Rules for changes:
 
 ### Releasing
 
-1. Set the new version in `pyproject.toml` and `src/prwatch/__init__.py`, and run `uv lock`.
-2. Commit, push to `main`, then tag and push the tag: `git tag -a v0.4.0 -m "prwatch 0.4.0" && git push origin v0.4.0`.
+Note every user-visible change under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) as you make it. To
+release, run `scripts/release.sh 0.4.0` from a clean `main` that matches `origin/main`. It runs the checks, sets
+the version in `pyproject.toml`, `src/prwatch/__init__.py` and `uv.lock`, turns `## Unreleased` into the version
+heading, commits, tags `v0.4.0`, pushes both and creates the GitHub Release with that section as its notes.
 
 Dashboards installed from git check the repository's tags every 6 hours. When a `vX.Y.Z` tag is newer than
 the running version, they show a banner with **Update now**, which installs that tag with the installer that
@@ -201,6 +231,10 @@ installed prwatch (uv or pipx) and restarts the dashboard. Editable installs nev
 ## Third-party assets
 
 Licence texts are in `licenses/`.
+
+- The coding pun of the day comes from [JokeAPI](https://jokeapi.dev) (Programming category, safe mode), fetched
+  once a day by the dashboard and cached in `~/.local/share/prwatch/pun.json`; the request carries no personal
+  data. When JokeAPI cannot be reached, a pun from a short built-in list is shown instead.
 
 - [Primer CSS](https://github.com/primer/css) 21.5.1, MIT, vendored in `static/vendor/`.
 - [Octicons](https://github.com/primer/octicons) 19.43.0, MIT, path data in `static/js/icons.js`;

@@ -21,6 +21,8 @@ export const api = {
   update: () => request("POST", "/api/update"),
   snooze: (id, days) => request("PUT", snoozePath(id), { days }),
   unsnooze: (id) => request("DELETE", snoozePath(id)),
+  ignoreCheck: (id, check, ignored) =>
+    request("PUT", `/api/prs/${encodeURIComponent(id)}/ignored-checks`, { check, ignored }),
   nudge: (id, login, body) => request("POST", `/api/prs/${encodeURIComponent(id)}/nudge`, { login, body }),
   settings: () => request("GET", "/api/config"),
   saveSettings: (values) => request("PUT", "/api/config", { values }),

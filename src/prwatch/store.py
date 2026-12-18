@@ -76,6 +76,12 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE prs ADD COLUMN back_reply_at TEXT;
     ALTER TABLE prs ADD COLUMN back_reply_url TEXT
     """,
+    """
+    ALTER TABLE checks ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0
+    """,
+    """
+    ALTER TABLE prs ADD COLUMN head_at TEXT
+    """,
 )
 
 DASHBOARD_COLUMNS = (
@@ -102,6 +108,7 @@ DASHBOARD_COLUMNS = (
     "reviewers",
     "updated_at",
     "head_sha",
+    "head_at",
     "additions",
     "deletions",
     "changed_files",
@@ -164,6 +171,22 @@ class Store:
         rows = self.con.execute("SELECT name, state FROM checks WHERE pr_id = ? AND sha = ?", (pr_id, sha))
         return {row["name"]: CheckState(row["state"]) for row in rows}
 
+    def ignored_checks(self, pr_id: str, sha: str) -> set[str]:
+        rows = self.con.execute("SELECT name FROM checks WHERE pr_id = ? AND sha = ? AND ignored = 1", (pr_id, sha))
+        return {row["name"] for row in rows}
+
+    def set_check_ignored(self, pr_id: str, name: str, ignored: bool) -> bool:
+        failed = tuple(state.value for state in CheckState if state.failed)
+        cursor = self.con.execute(
+            f"""
+            UPDATE checks SET ignored = ?
+            WHERE pr_id = ? AND name = ? AND sha = (SELECT head_sha FROM prs WHERE id = ? AND open = 1)
+              AND (? = 0 OR state IN ({", ".join("?" * len(failed))}))
+            """,
+            (int(ignored), pr_id, name, pr_id, int(ignored), *failed),
+        )
+        return cursor.rowcount > 0
+
     def save_pull_request(self, pr: PullRequest, action: Action, fingerprint: str, now: str) -> None:
         reviewers = json.dumps([asdict(reviewer) for reviewer in pr.reviewers])
         reply = pr.awaiting_reply
@@ -172,13 +195,13 @@ class Store:
         self.con.execute(
             """
             INSERT INTO prs (id, role, repo, number, title, url, author, is_draft, mergeable, merge_state,
-                review_decision, reviewers, head_sha, base_ref, head_ref, action, tasks, unresolved_threads,
+                review_decision, reviewers, head_sha, head_at, base_ref, head_ref, action, tasks, unresolved_threads,
                 unresolved_url, requested_me_at, requested_teams, reply_from, reply_at, reply_url, behind_by,
                 additions, deletions, changed_files, review_sha, review_at, back_commits, back_reply_from,
                 back_reply_at, back_reply_url,
                 fingerprint, changed_at, open, closed_as, created_at, updated_at, first_seen, last_seen)
             VALUES (:id, :role, :repo, :number, :title, :url, :author, :is_draft, :mergeable, :merge_state,
-                :review_decision, :reviewers, :head_sha, :base_ref, :head_ref, :action, :tasks,
+                :review_decision, :reviewers, :head_sha, :head_at, :base_ref, :head_ref, :action, :tasks,
                 :unresolved_threads, :unresolved_url, :requested_me_at, :requested_teams, :reply_from, :reply_at,
                 :reply_url, :behind_by, :additions, :deletions, :changed_files, :review_sha, :review_at,
                 :back_commits, :back_reply_from, :back_reply_at, :back_reply_url,
@@ -187,7 +210,8 @@ class Store:
                 role = excluded.role, title = excluded.title, author = excluded.author,
                 is_draft = excluded.is_draft, mergeable = excluded.mergeable, merge_state = excluded.merge_state,
                 review_decision = excluded.review_decision, reviewers = excluded.reviewers,
-                head_sha = excluded.head_sha, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
+                head_sha = excluded.head_sha, head_at = excluded.head_at, base_ref = excluded.base_ref,
+                head_ref = excluded.head_ref,
                 action = excluded.action, tasks = excluded.tasks,
                 unresolved_threads = excluded.unresolved_threads, unresolved_url = excluded.unresolved_url,
                 requested_me_at = excluded.requested_me_at,
@@ -252,9 +276,35 @@ class Store:
         row = self.con.execute("SELECT ts, ok, error, pr_count FROM polls ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
 
+    def recent_polls(self, limit: int) -> list[dict[str, Any]]:
+        rows = self.con.execute("SELECT ts, ok, error FROM polls ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(row) for row in rows]
+
+    def prune(self, before: str) -> int:
+        closed = "SELECT id FROM prs WHERE open = 0 AND last_seen < ?"
+        statements = (
+            f"DELETE FROM checks WHERE pr_id IN ({closed})",
+            f"DELETE FROM nudges WHERE pr_id IN ({closed})",
+            f"DELETE FROM snoozes WHERE pr_id IN ({closed})",
+            "DELETE FROM prs WHERE open = 0 AND last_seen < ?",
+            "DELETE FROM events WHERE ts < ?",
+            "DELETE FROM polls WHERE ts < ? AND id != (SELECT MAX(id) FROM polls WHERE ok = 1)",
+        )
+        return sum(self.con.execute(statement, (before,)).rowcount for statement in statements)
+
     def last_successful_poll_at(self) -> str | None:
         row = self.con.execute("SELECT ts FROM polls WHERE ok = 1 ORDER BY id DESC LIMIT 1").fetchone()
         return row["ts"] if row else None
+
+    def awaiting_first_checks(self, pushed_after: str) -> bool:
+        row = self.con.execute(
+            """
+            SELECT 1 FROM prs p WHERE p.open = 1 AND p.role = ? AND p.head_at > ?
+              AND NOT EXISTS (SELECT 1 FROM checks c WHERE c.pr_id = p.id AND c.sha = p.head_sha) LIMIT 1
+            """,
+            (Role.AUTHOR, pushed_after),
+        ).fetchone()
+        return row is not None
 
     def has_running_checks(self) -> bool:
         row = self.con.execute(
@@ -309,11 +359,12 @@ class Store:
         checks: dict[str, list[dict[str, Any]]] = {}
         for row in self.con.execute(
             """
-            SELECT c.pr_id, c.name, c.state, c.url, c.finished_at FROM checks c
+            SELECT c.pr_id, c.name, c.state, c.url, c.finished_at, c.ignored FROM checks c
             JOIN prs p ON p.id = c.pr_id AND p.head_sha = c.sha WHERE p.open = 1 ORDER BY c.name
             """
         ):
-            checks.setdefault(row["pr_id"], []).append({key: row[key] for key in ("name", "state", "url")})
+            check = {key: row[key] for key in ("name", "state", "url")} | {"ignored": bool(row["ignored"])}
+            checks.setdefault(row["pr_id"], []).append(check)
         nudges = self.nudges()
         prs = []
         for row in rows:

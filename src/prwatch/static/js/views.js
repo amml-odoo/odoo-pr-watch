@@ -1,6 +1,7 @@
 import { html } from "./html.js";
 import { icon } from "./icons.js";
-import { daysSince, formatDateTime, relativeTime } from "./time.js";
+import { leaveOf } from "./leave.js";
+import { daysSince, formatDateTime, formatTime, relativeTime } from "./time.js";
 
 const FAILED = new Set(["failure", "error", "cancelled"]);
 const SNOOZE_CHOICES = [
@@ -38,6 +39,9 @@ export function attentionCount(state) {
 }
 
 export function pollStatus(state) {
+  if (state.backoff_until) {
+    return { failed: true, text: `GitHub is limiting requests, next poll after ${formatTime(state.backoff_until)}` };
+  }
   const last = state.last_poll;
   if (last && !last.ok) return { failed: true, text: `Last poll failed ${relativeTime(last.ts)}: ${last.error}` };
   return { failed: false, text: state.last_ok ? `Updated ${relativeTime(state.last_ok)}` : "Never polled" };
@@ -64,6 +68,23 @@ export function updateBanner(version) {
   </div>`;
 }
 
+export function punBox(pun, hiddenOn) {
+  if (!pun || hiddenOn === new Date().toDateString()) return "";
+  const credit = pun.source
+    ? html`<a class="Link--muted" href="${pun.source}" target="_blank" rel="noopener">JokeAPI</a>`
+    : "prwatch";
+  return html`<div class="Box pw-pun-box">
+    <div class="pw-pun-head">
+      <span>${icon("code")} Pun of the day</span>
+      <button type="button" class="btn-octicon" data-pun-hide aria-label="Hide until tomorrow" title="Hide until tomorrow">${icon("x")}</button>
+    </div>
+    ${pun.punchline
+      ? html`<details class="pw-pun-joke"><summary>${pun.setup}</summary><p>${pun.punchline}</p></details>`
+      : html`<p class="pw-pun-joke">${pun.setup}</p>`}
+    <div class="pw-pun-credit">via ${credit}</div>
+  </div>`;
+}
+
 export function freshness(pr, seen) {
   if (pr.snooze || !pr.changed_at || !seen) return null;
   if (!(pr.id in seen)) return "new";
@@ -82,7 +103,7 @@ export function board(state, ui) {
 }
 
 export function readiness(pr) {
-  if (pr.checks.some((check) => FAILED.has(check.state))) return "failing";
+  if (pr.checks.some(isFailing)) return "failing";
   if (pr.checks.some((check) => check.state === "pending")) return "running";
   return "ready";
 }
@@ -255,6 +276,15 @@ function nudgeControl(pr, reviewer, waited) {
   </button>`;
 }
 
+function leaveIcon(reviewer) {
+  if (reviewer.is_team || leaveOf(reviewer.login)?.status !== "on_leave") return "";
+  const { returnDate } = leaveOf(reviewer.login);
+  const back = returnDate
+    ? `, back ${new Date(`${returnDate}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}`
+    : "";
+  return html`<span class="pw-leave" role="img" aria-label="On leave${back}" title="On leave${back}">🌴</span>`;
+}
+
 function reviewerLabel(reviewer, settings, pr) {
   const style = REVIEWER_STYLES[reviewer.state];
   const pending = reviewer.state === "requested";
@@ -263,7 +293,7 @@ function reviewerLabel(reviewer, settings, pr) {
   const since = pending && reviewer.requested_at ? `, asked ${relativeTime(reviewer.requested_at)}` : "";
   const glyph = reviewer.is_team ? "people" : style.glyph;
   const label = html`<span class="Label ${stale ? "Label--attention" : style.label}" title="${reviewer.login}: ${style.text}${since}">
-    ${icon(glyph)} ${reviewer.login}${waited ? html`<span class="pw-age">${waited}d</span>` : ""}
+    ${icon(glyph)} ${reviewer.login}${leaveIcon(reviewer)}${waited ? html`<span class="pw-age">${waited}d</span>` : ""}
   </span>`;
   if (!stale || reviewer.is_team || pr.role !== "author") return label;
   return html`<span class="pw-reviewer">${label}${nudgeControl(pr, reviewer, waited)}</span>`;
@@ -283,19 +313,43 @@ function requestedBy(pr, settings) {
       : ""}`;
 }
 
-function checksCell(pr) {
-  if (!pr.checks.length) return html`<div class="pw-empty">No checks</div>`;
-  const attention = pr.checks.filter((check) => FAILED.has(check.state) || check.state === "pending");
-  if (!attention.length) return html`<div class="pw-passed">${icon("check")} All passed</div>`;
-  return html`<div class="pw-labels">${attention.map(checkLabel)}</div>`;
+export const isFailing = (check) => FAILED.has(check.state) && !check.ignored;
+const isIgnored = (check) => FAILED.has(check.state) && check.ignored;
+
+const CHECKS_EXPECTED_MS = 5 * 60_000;
+
+function noChecks(pr) {
+  if (!pr.head_at) return html`<div class="pw-empty">No checks</div>`;
+  if (Date.now() - Date.parse(pr.head_at) < CHECKS_EXPECTED_MS) {
+    return html`<div class="pw-waiting">${icon("clock")} Waiting for checks</div>`;
+  }
+  const title = `Last push ${relativeTime(pr.head_at)} and no CI check has reported. Check the CI configuration of ${pr.repo}.`;
+  return html`<span class="Label Label--attention pw-no-checks" title="${title}">${icon("alert")} No checks reported</span>`;
 }
 
-function checkLabel(check) {
+function checksCell(pr) {
+  if (!pr.checks.length) return noChecks(pr);
+  const attention = pr.checks.filter((check) => FAILED.has(check.state) || check.state === "pending");
+  if (!attention.length) return html`<div class="pw-passed">${icon("check")} All passed</div>`;
+  return html`<div class="pw-labels">${attention.map((check) => checkLabel(pr, check))}</div>`;
+}
+
+function checkLabel(pr, check) {
   const pending = check.state === "pending";
-  const className = `Label ${pending ? "Label--accent pw-pending" : "Label--danger"}`;
-  const content = html`${icon(pending ? "dot-fill" : "x")} ${check.name}`;
-  const title = `${check.name}: ${check.state}`;
-  return check.url ? externalLink(check.url, className, content, title) : html`<span class="${className}" title="${title}">${content}</span>`;
+  const ignored = isIgnored(check);
+  const style = pending ? "Label--accent pw-pending" : ignored ? "Label--secondary pw-ignored" : "Label--danger";
+  const content = html`${icon(pending ? "dot-fill" : ignored ? "skip" : "x")} ${check.name}`;
+  const title = ignored ? `${check.name}: ${check.state}, ignored until the next push` : `${check.name}: ${check.state}`;
+  const label = check.url
+    ? externalLink(check.url, `Label ${style}`, content, title)
+    : html`<span class="Label ${style}" title="${title}">${content}</span>`;
+  if (pending) return label;
+  const [action, glyph, hint] = ignored
+    ? ["unignore", "undo", `Count ${check.name} as failing again`]
+    : ["ignore", "skip", `Ignore this ${check.name} failure until the next push`];
+  return html`<span class="pw-check pw-check--${ignored ? "ignored" : "failed"}">${label}<button
+      type="button" class="pw-check-action" data-action="${action}" data-pr="${pr.id}" data-check="${check.name}"
+      aria-label="${hint}" title="${hint}">${icon(glyph)}</button></span>`;
 }
 
 function snoozeMenu(pr) {

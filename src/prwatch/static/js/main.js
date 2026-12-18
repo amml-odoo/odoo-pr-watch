@@ -1,10 +1,11 @@
 import { api } from "./api.js";
 import { html } from "./html.js";
+import { initLeave, watchLeave } from "./leave.js";
 import { initNudges } from "./nudge.js";
 import { initSettings } from "./settings.js";
 import { standupSummary } from "./summary.js";
 import { applyTheme, cachedTheme } from "./theme.js";
-import { attentionCount, board, pollStatus, reviewQueue, updateBanner } from "./views.js";
+import { attentionCount, board, pollStatus, punBox, reviewQueue, updateBanner } from "./views.js";
 
 const REFRESH_MS = 30_000;
 const POLL_WATCH_MS = 1_000;
@@ -12,6 +13,7 @@ const UPDATE_WATCH_MS = 2_000;
 const TITLE = "PR watch";
 const OPEN_KEY = "prwatch.open";
 const SEEN_KEY = "prwatch.seen";
+const PUN_KEY = "prwatch.punHidden";
 const FAVICONS = { idle: "/static/favicon.svg", attention: "/static/favicon-attention.svg" };
 
 applyTheme(cachedTheme());
@@ -23,6 +25,7 @@ const elements = {
   queue: document.getElementById("review-queue"),
   flash: document.getElementById("flash"),
   update: document.getElementById("update"),
+  pun: document.getElementById("pun"),
   status: document.getElementById("poll-status"),
   favicon: document.getElementById("favicon"),
   pollButton: document.getElementById("poll-now"),
@@ -67,7 +70,13 @@ function render() {
   if (ui.version && state.version.current !== ui.version) return location.reload();
   ui.version = state.version.current;
   syncSeen(state.prs);
+  watchLeave(state.prs.flatMap((pr) => pr.reviewers.filter((reviewer) => !reviewer.is_team).map((reviewer) => reviewer.login)));
   elements.update.innerHTML = updateBanner(state.version);
+  const pun = punBox(state.pun, localStorage.getItem(PUN_KEY));
+  if (elements.pun.dataset.text !== String(pun)) {
+    elements.pun.innerHTML = pun;
+    elements.pun.dataset.text = String(pun);
+  }
   syncUpdateWatch();
   applyTheme(state.settings.theme);
   elements.board.innerHTML = board(state, ui);
@@ -109,6 +118,12 @@ async function watchUpdate() {
   }
   render();
 }
+
+elements.pun.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-pun-hide]")) return;
+  localStorage.setItem(PUN_KEY, new Date().toDateString());
+  render();
+});
 
 elements.update.addEventListener("click", (event) => {
   if (!event.target.closest("[data-update]")) return;
@@ -171,7 +186,8 @@ elements.layout.addEventListener("click", (event) => {
   if (row) markSeen(row);
   const button = event.target.closest("button[data-action]");
   if (!button) return;
-  const { action, days, pr, login, waited } = button.dataset;
+  const { action, days, pr, login, waited, check } = button.dataset;
+  if (action === "ignore" || action === "unignore") run(() => api.ignoreCheck(pr, check, action === "ignore"));
   if (action === "unsnooze") run(() => api.unsnooze(pr));
   if (action === "snooze") run(() => api.snooze(pr, days === "change" ? null : Number(days)));
   if (action === "nudge") nudges.open(findPr(pr), login, Number(waited));
@@ -207,4 +223,5 @@ setInterval(() => {
   if (!document.hidden && !menuOpen() && !ui.state?.version.updating) refresh();
 }, REFRESH_MS);
 
+initLeave(() => ui.state && render());
 refresh();

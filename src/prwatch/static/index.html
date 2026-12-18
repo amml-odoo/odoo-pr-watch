@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="application-name" content="prwatch">
   <title>PR watch</title>
   <link id="favicon" rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/vendor/primer-21.5.1.css">
@@ -24,7 +25,10 @@
     <div id="flash" class="pw-flash" role="alert"></div>
     <div id="layout" class="pw-layout">
       <div id="board"></div>
-      <aside id="review-queue" class="pw-queue" aria-label="Review requested from you"></aside>
+      <aside class="pw-queue">
+        <div id="review-queue" class="pw-queue-panels" aria-label="Review requested from you"></div>
+        <div id="pun" class="pw-pun" aria-label="Coding pun of the day"></div>
+      </aside>
     </div>
     <dialog id="settings" class="Box pw-dialog" aria-labelledby="settings-title"></dialog>
     <dialog id="nudge" class="Box pw-dialog" aria-labelledby="nudge-title"></dialog>

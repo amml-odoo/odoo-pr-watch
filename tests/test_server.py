@@ -6,11 +6,11 @@ import urllib.request
 from dataclasses import replace
 
 import pytest
-from factories import make_pr
+from factories import check, make_pr
 
 import prwatch
 from prwatch.config import Config
-from prwatch.models import BackToYou, MyReview, Role
+from prwatch.models import BackToYou, CheckState, MyReview, Role
 from prwatch.poller import Poller
 from prwatch.server import App, make_server
 
@@ -252,3 +252,51 @@ def test_update_endpoint_starts_the_updater(config, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+IGNORABLE = (check("ci/security", CheckState.ERROR), check("ci/runbot", CheckState.SUCCESS))
+
+
+def test_ignore_endpoint_marks_the_check_and_repolls(base_url, source):
+    source.authored = [make_pr(checks=IGNORABLE)]
+    poll(base_url)
+    status, body = call(f"{base_url}/api/prs/PR_1/ignored-checks", "PUT", {"check": "ci/security", "ignored": True})
+    assert status == 200
+    assert json.loads(body)["polling"] is True
+    assert {c["name"]: c["ignored"] for c in json.loads(body)["prs"][0]["checks"]}["ci/security"] is True
+    wait_for_poll(base_url)
+    [pr] = json.loads(call(f"{base_url}/api/state")[1])["prs"]
+    assert pr["action"] == "waiting"
+    assert {c["name"]: c["ignored"] for c in pr["checks"]} == {"ci/runbot": False, "ci/security": True}
+    assert call(f"{base_url}/api/prs/PR_1/ignored-checks", "PUT", {"check": "ci/security", "ignored": False})[0] == 200
+    wait_for_poll(base_url)
+    assert json.loads(call(f"{base_url}/api/state")[1])["prs"][0]["action"] == "failing"
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "expected"),
+    [
+        ({"check": "ci/runbot", "ignored": True}, None, 404),
+        ({"check": "ci/security"}, None, 400),
+        ({"check": "", "ignored": True}, None, 400),
+        ({"check": "ci/security", "ignored": True}, {"Origin": "https://evil.example"}, 403),
+    ],
+)
+def test_ignore_endpoint_rejects_bad_requests(base_url, source, body, headers, expected):
+    source.authored = [make_pr(checks=IGNORABLE)]
+    poll(base_url)
+    assert call(f"{base_url}/api/prs/PR_1/ignored-checks", "PUT", body, headers)[0] == expected
+
+
+def test_state_includes_the_pun_unless_turned_off(config, tmp_path):
+    class Pun:
+        def current(self):
+            return {"setup": "s", "punchline": "p", "source": ""}
+
+    app = App(config, lambda current, store: None, puns=Pun())
+    from prwatch.store import Store
+
+    with Store(config.db_path) as store:
+        assert app.state(store, {}, {})["pun"] == {"setup": "s", "punchline": "p", "source": ""}
+        app.config = replace(config, daily_pun="off")
+        assert app.state(store, {}, {})["pun"] is None

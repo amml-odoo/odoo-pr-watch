@@ -335,3 +335,29 @@ def test_reviewed_pull_request_leaving_the_search_is_dropped_quietly(poller, sou
     poller.poll()
     assert notifier.titles() == []
     assert [pr["id"] for pr in store.open_pull_requests()] == ["PR_1"]
+
+
+def test_failure_notifies_at_once_and_passes_wait_for_the_whole_run(poller, source, notifier, clock):
+    runbot, security = "ci/runbot", "ci/security"
+    source.authored = [make_pr(checks=(check(runbot, CheckState.PENDING), check(security, CheckState.PENDING)))]
+    poller.poll()
+    source.authored = [make_pr(checks=(check(runbot, CheckState.PENDING), check(security, CheckState.FAILURE)))]
+    poller.poll()
+    assert notifier.titles() == ["❌ acme/shop#1: ci/security failing (1 still running)"]
+    assert notifier.sent[0].body.endswith("ci/runbot pending, ci/security failure")
+    source.authored = [make_pr(checks=(check(runbot, CheckState.SUCCESS), check(security, CheckState.FAILURE)))]
+    poller.poll()
+    assert len(notifier.sent) == 1
+    pushed = "c" * 40
+    source.authored = [make_pr(head_sha=pushed, checks=(check(runbot, CheckState.PENDING),))]
+    poller.poll()
+    source.authored = [
+        make_pr(head_sha=pushed, checks=(check(runbot, CheckState.PENDING), check(security, CheckState.SUCCESS)))
+    ]
+    poller.poll()
+    assert len(notifier.sent) == 1
+    source.authored = [
+        make_pr(head_sha=pushed, checks=(check(runbot, CheckState.SUCCESS), check(security, CheckState.SUCCESS)))
+    ]
+    poller.poll()
+    assert notifier.titles()[-1] == "✅ acme/shop#1: all checks passed"

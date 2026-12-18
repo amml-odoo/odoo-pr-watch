@@ -75,6 +75,7 @@ class Check:
     name: str
     state: CheckState
     url: str | None = None
+    ignored: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ class PullRequest:
     base_ref: str = ""
     head_ref: str = ""
     head_sha: str = ""
+    head_at: str = ""
     is_cross_repo: bool = False
     created_at: str = ""
     updated_at: str = ""
@@ -160,7 +162,7 @@ class PullRequest:
 
     @property
     def failing_checks(self) -> tuple[Check, ...]:
-        return tuple(check for check in self.checks if check.state.failed)
+        return tuple(check for check in self.checks if check.state.failed and not check.ignored)
 
     @property
     def pending_checks(self) -> tuple[Check, ...]:

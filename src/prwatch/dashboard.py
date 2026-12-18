@@ -1,10 +1,16 @@
 from datetime import datetime
 from typing import Any
 
-from prwatch.clock import from_iso
+from prwatch.clock import from_iso, to_iso
 from prwatch.config import Config
 from prwatch.models import GROUPS, Action, since_review_url
+from prwatch.poller import backoff_until
 from prwatch.store import Store
+
+
+def _active_backoff(store: Store, now: datetime) -> str | None:
+    until = backoff_until(store)
+    return to_iso(until) if until and now < until else None
 
 
 def dashboard(store: Store, config: Config, now: datetime) -> dict[str, Any]:
@@ -22,6 +28,7 @@ def dashboard(store: Store, config: Config, now: datetime) -> dict[str, Any]:
         "prs": prs,
         "last_poll": store.last_poll(),
         "last_ok": store.last_successful_poll_at(),
+        "backoff_until": _active_backoff(store, now),
         "settings": {
             "stale_review_days": config.stale_review_days,
             "stale_pr_days": config.stale_pr_days,

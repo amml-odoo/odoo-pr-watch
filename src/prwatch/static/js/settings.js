@@ -57,6 +57,12 @@ function defaultLabel(field) {
   return field.choices?.find((choice) => choice.value === field.default)?.label ?? String(field.default);
 }
 
+function choiceSelect(field, id) {
+  return html`<select id="${id}" name="${field.key}" class="form-select" data-type="choice" data-default="${field.default}" aria-describedby="${id}-hint">
+    ${field.choices.map((choice) => html`<option value="${choice.value}" ${choice.value === field.value ? "selected" : ""}>${choice.label}</option>`)}
+  </select>`;
+}
+
 function fieldGroup(field, error) {
   const id = `setting-${field.key}`;
   const number = field.type === "number";
@@ -65,7 +71,7 @@ function fieldGroup(field, error) {
   return html`<div class="form-group ${error ? "errored" : ""}">
     <div class="form-group-header"><label for="${id}">${field.label}</label></div>
     <div class="form-group-body">
-      ${field.key === "theme" ? themeToggle(field, id) : html`<input
+      ${field.key === "theme" ? themeToggle(field, id) : field.type === "choice" ? choiceSelect(field, id) : html`<input
         id="${id}"
         name="${field.key}"
         class="form-control input-block ${number ? "pw-number" : ""}"
@@ -95,7 +101,7 @@ function fieldGroup(field, error) {
 
 function readValues(form) {
   const values = {};
-  for (const input of form.querySelectorAll("input[name]:not([readonly])")) {
+  for (const input of form.querySelectorAll("input[name]:not([readonly]), select[name]")) {
     values[input.name] = input.dataset.type === "number" ? Number(input.value) : input.value;
   }
   return values;
@@ -128,7 +134,7 @@ export function initSettings({ dialog, button, onPreview, onSaved }) {
     if (!action) return;
     if (action.dataset.action === "close") dialog.close();
     if (action.dataset.action === "reset") {
-      const input = dialog.querySelector(`input[name="${action.dataset.key}"]`);
+      const input = dialog.querySelector(`[name="${action.dataset.key}"]`);
       input.value = input.dataset.default;
       if (input.name === "theme") return setTheme(input.value);
       input.focus();

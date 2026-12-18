@@ -14,6 +14,7 @@ CONFIG_PATH = Path(os.environ.get("PRWATCH_CONFIG") or _xdg_dir("XDG_CONFIG_HOME
 DATA_DIR = _xdg_dir("XDG_DATA_HOME", ".local/share") / "prwatch"
 INSTALL_HINT = "Edit the config file, then run prwatch install."
 THEMES = {"auto": "Match system", "light": "Light", "dark": "Dark"}
+SWITCH = {"on": "Show", "off": "Hide"}
 
 
 class ConfigError(ValueError):
@@ -96,6 +97,13 @@ class Config:
         "Click to switch between light and dark. Until you pick one, it follows your system.",
         section="Display",
         choices=THEMES,
+    )
+    daily_pun: str = setting(
+        "on",
+        "Coding pun of the day",
+        "A small box in the right column with a programming joke, new each day.",
+        section="Display",
+        choices=SWITCH,
     )
     stale_review_days: int = setting(
         3,

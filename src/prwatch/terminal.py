@@ -1,5 +1,9 @@
+from datetime import timedelta
 from typing import Any
 
+from prwatch.clock import from_iso, utcnow
+
+CHECKS_EXPECTED = timedelta(minutes=5)
 RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[90m"
@@ -57,10 +61,23 @@ def _people(pr: dict[str, Any]) -> str:
     return " ".join(f"{REVIEWER_MARKS[r['state']]} {r['login']}" for r in pr["reviewers"])
 
 
+def _no_checks(pr: dict[str, Any]) -> str:
+    if not pr.get("head_at"):
+        return f"{DIM}no checks{RESET}"
+    if utcnow() - from_iso(pr["head_at"]) < CHECKS_EXPECTED:
+        return f"{DIM}waiting for checks{RESET}"
+    return "\033[33m⚠ no checks reported\033[0m"
+
+
 def _checks(pr: dict[str, Any]) -> str:
     if not pr["checks"]:
-        return f"{DIM}no checks{RESET}"
+        return _no_checks(pr)
     attention = [check for check in pr["checks"] if check["state"] in CHECK_MARKS]
     if not attention:
         return "\033[32m✓ all passed\033[0m"
-    return " ".join(f"{CHECK_MARKS[check['state']]} {check['name']}" for check in attention)
+    return " ".join(
+        f"{DIM}⊘ {check['name']} ignored{RESET}"
+        if check.get("ignored")
+        else f"{CHECK_MARKS[check['state']]} {check['name']}"
+        for check in attention
+    )

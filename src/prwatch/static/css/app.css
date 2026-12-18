@@ -110,6 +110,80 @@
   animation: pw-pulse 1.2s ease-in-out infinite;
 }
 
+.pw-check {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.pw-check > .Label {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pw-check-action {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px 0 5px;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid;
+  border-left: 0;
+  border-radius: 0 2em 2em 0;
+}
+
+.pw-check-action .octicon {
+  width: 12px;
+  height: 12px;
+}
+
+.pw-check--failed .pw-check-action {
+  color: var(--fgColor-danger);
+  border-color: var(--borderColor-danger-emphasis);
+}
+
+.pw-check--failed .pw-check-action:hover {
+  background: var(--bgColor-danger-muted);
+}
+
+.pw-check--ignored .pw-check-action {
+  color: var(--fgColor-muted);
+  border-color: var(--borderColor-default);
+}
+
+.pw-check--ignored .pw-check-action:hover {
+  color: var(--fgColor-default);
+  background: var(--bgColor-muted);
+}
+
+.pw-check-action:focus-visible {
+  outline: 2px solid var(--focus-outlineColor);
+  outline-offset: 1px;
+}
+
+.pw-ignored {
+  text-decoration: line-through;
+}
+
+.pw-ignored .octicon {
+  width: 12px;
+  height: 12px;
+}
+
+.pw-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.pw-no-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .pw-empty {
   color: var(--fgColor-muted);
   font-size: 12px;
@@ -132,6 +206,17 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.pw-queue-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pw-queue-panels:empty,
+.pw-pun:empty {
+  display: none;
 }
 
 .pw-queue .Box-title {
@@ -364,6 +449,12 @@
   color: var(--fgColor-attention);
 }
 
+.pw-leave {
+  margin-left: 4px;
+  font-size: 11px;
+  line-height: 1;
+}
+
 .pw-reviewer {
   display: inline-flex;
   flex-wrap: wrap;
@@ -389,6 +480,43 @@
 .pw-nudge-body {
   min-height: 120px;
   resize: vertical;
+}
+
+.pw-pun-box {
+  padding: 8px 12px 10px;
+  font-size: 12px;
+}
+
+.pw-pun-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--fgColor-muted);
+  font-weight: 600;
+}
+
+.pw-pun-head .btn-octicon {
+  margin: 0;
+  padding: 2px;
+}
+
+.pw-pun-joke {
+  margin: 6px 0 4px;
+  white-space: pre-line;
+}
+
+.pw-pun-joke summary {
+  cursor: pointer;
+}
+
+.pw-pun-joke p {
+  margin: 4px 0 0;
+  font-weight: 600;
+}
+
+.pw-pun-credit {
+  color: var(--fgColor-muted);
+  font-size: 11px;
 }
 
 .pw-footer {

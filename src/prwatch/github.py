@@ -35,26 +35,46 @@ query($q: String!, $cursor: String) {
             ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on Actor { login } ... on Team { slug } } }
           }
         }
-        reviewThreads(first: 100) {
-          nodes {
-            isResolved
-            comments(first: 1) { nodes { url } }
-            latest: comments(last: 1) { nodes { author { __typename login } createdAt url } }
-          }
-        }
+        THREADS
         comments(last: 20) { nodes { author { __typename login } createdAt url } }
-        reviews(last: 20) { nodes { author { __typename login } state submittedAt bodyText url commit { oid } } }
-        history: commits(first: 100) { nodes { commit { message } } }
-        commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { name status conclusion detailsUrl }
-          ... on StatusContext { context state targetUrl }
-        } } } } } }
+        reviews(last: 50) { nodes { author { __typename login } state submittedAt bodyText url commit { oid } } }
+        HISTORY
+        CONTEXTS
       }
     }
   }
 }
 """
+FOLLOW_UPS = {
+    "THREADS": (
+        """reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes {
+          isResolved
+          comments(first: 1) { nodes { url } }
+          latest: comments(last: 1) { nodes { author { __typename login } createdAt url } }
+        } }""",
+        ("reviewThreads",),
+    ),
+    "HISTORY": (
+        """history: commits(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor } nodes { commit { message } }
+        }""",
+        ("history",),
+    ),
+    "CONTEXTS": (
+        """commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup {
+          contexts(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes {
+            __typename
+            ... on CheckRun { name status conclusion detailsUrl }
+            ... on StatusContext { context state targetUrl }
+          } }
+        } } } }""",
+        ("commits", "nodes", 0, "commit", "statusCheckRollup", "contexts"),
+    ),
+}
+FOLLOW_UP_QUERY = "query($id: ID!, $cursor: String) { node(id: $id) { ... on PullRequest { SELECTION } } }"
+for _token, (_selection, _path) in FOLLOW_UPS.items():
+    SEARCH_QUERY = SEARCH_QUERY.replace(_token, _selection.replace(", after: $cursor", ""))
+RATE_LIMIT_MARKERS = ("rate limit", "rate_limited", "abuse detection")
 
 CHECK_RUN_CONCLUSIONS = {
     "SUCCESS": CheckState.SUCCESS,
@@ -88,6 +108,30 @@ class GitHubError(RuntimeError):
     pass
 
 
+class RateLimitError(GitHubError):
+    pass
+
+
+def is_rate_limit(message: str | None) -> bool:
+    text = (message or "").lower()
+    return any(marker in text for marker in RATE_LIMIT_MARKERS)
+
+
+def _error(message: str) -> GitHubError:
+    return RateLimitError(message) if is_rate_limit(message) else GitHubError(message)
+
+
+def _connection(node: Any, path: Sequence[str | int]) -> dict[str, Any] | None:
+    for key in path:
+        if isinstance(key, int):
+            node = node[key] if isinstance(node, list) and len(node) > key else None
+        else:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is None:
+            return None
+    return node
+
+
 class PullRequestSource(Protocol):
     def pull_requests(self, query: str, role: Role) -> list[PullRequest]: ...
 
@@ -116,7 +160,7 @@ class GitHubClient:
     def tags(self, repo: str) -> list[str]:
         result = self._api(f"repos/{repo}/tags?per_page=100", "--jq", ".[].name")
         if result.returncode:
-            raise GitHubError(result.stderr.strip() or f"gh exited with {result.returncode}")
+            raise _error(result.stderr.strip() or f"gh exited with {result.returncode}")
         return result.stdout.split()
 
     def graphql(self, query: str, variables: dict[str, str] | None = None, *, allow_partial: bool = False) -> dict:
@@ -127,12 +171,14 @@ class GitHubClient:
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError:
-            raise GitHubError(result.stderr.strip() or f"gh exited with {result.returncode}") from None
+            raise _error(result.stderr.strip() or f"gh exited with {result.returncode}") from None
         data, errors = payload.get("data"), payload.get("errors") or []
+        if any(error.get("type") == "RATE_LIMITED" for error in errors):
+            raise RateLimitError("; ".join(error.get("message", "rate limited") for error in errors))
         if errors and not (allow_partial and data):
-            raise GitHubError("; ".join(error.get("message", "unknown error") for error in errors))
+            raise _error("; ".join(error.get("message", "unknown error") for error in errors))
         if data is None:
-            raise GitHubError(result.stderr.strip() or "GitHub returned no data")
+            raise _error(result.stderr.strip() or "GitHub returned no data")
         return data
 
     def pull_requests(self, query: str, role: Role) -> list[PullRequest]:
@@ -143,10 +189,24 @@ class GitHubClient:
             data = self.graphql(SEARCH_QUERY, variables)
             viewer = data["viewer"]["login"]
             page = data["search"]
-            prs += [parse_pull_request(node, role, viewer) for node in page["nodes"] if node and node.get("id")]
+            nodes = [node for node in page["nodes"] if node and node.get("id")]
+            prs += [parse_pull_request(self.complete(node), role, viewer) for node in nodes]
             if not page["pageInfo"]["hasNextPage"]:
                 return prs
             cursor = page["pageInfo"]["endCursor"]
+
+    def complete(self, node: dict[str, Any]) -> dict[str, Any]:
+        for selection, path in FOLLOW_UPS.values():
+            connection = _connection(node, path)
+            while connection and connection["pageInfo"]["hasNextPage"]:
+                variables = {"id": node["id"], "cursor": connection["pageInfo"]["endCursor"]}
+                data = self.graphql(FOLLOW_UP_QUERY.replace("SELECTION", selection), variables)
+                more = _connection(data.get("node"), path)
+                if more is None:
+                    break
+                connection["nodes"] += more["nodes"]
+                connection["pageInfo"] = more["pageInfo"]
+        return node
 
     def final_states(self, ids: Sequence[str]) -> dict[str, str]:
         if not ids:
@@ -339,6 +399,7 @@ def parse_pull_request(node: dict[str, Any], role: Role, viewer: str) -> PullReq
         base_ref=node["baseRefName"],
         head_ref=node["headRefName"],
         head_sha=head_sha,
+        head_at=(commits[0]["commit"].get("committedDate") or "") if commits else "",
         is_cross_repo=node["isCrossRepository"],
         created_at=node["createdAt"],
         updated_at=node["updatedAt"],

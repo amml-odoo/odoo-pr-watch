@@ -23,3 +23,9 @@ export function daysSince(iso) {
 export function formatDateTime(iso) {
   return dateTime.format(new Date(iso));
 }
+
+const timeOnly = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+export function formatTime(iso) {
+  return timeOnly.format(new Date(iso));
+}
