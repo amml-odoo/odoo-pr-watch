@@ -1,0 +1,210 @@
+import { api } from "./api.js";
+import { html } from "./html.js";
+import { initNudges } from "./nudge.js";
+import { initSettings } from "./settings.js";
+import { standupSummary } from "./summary.js";
+import { applyTheme, cachedTheme } from "./theme.js";
+import { attentionCount, board, pollStatus, reviewQueue, updateBanner } from "./views.js";
+
+const REFRESH_MS = 30_000;
+const POLL_WATCH_MS = 1_000;
+const UPDATE_WATCH_MS = 2_000;
+const TITLE = "PR watch";
+const OPEN_KEY = "prwatch.open";
+const SEEN_KEY = "prwatch.seen";
+const FAVICONS = { idle: "/static/favicon.svg", attention: "/static/favicon-attention.svg" };
+
+applyTheme(cachedTheme());
+
+const ui = { state: null, version: null, open: load(OPEN_KEY) ?? {}, seen: load(SEEN_KEY) };
+const elements = {
+  layout: document.getElementById("layout"),
+  board: document.getElementById("board"),
+  queue: document.getElementById("review-queue"),
+  flash: document.getElementById("flash"),
+  update: document.getElementById("update"),
+  status: document.getElementById("poll-status"),
+  favicon: document.getElementById("favicon"),
+  pollButton: document.getElementById("poll-now"),
+  summaryButton: document.getElementById("copy-summary"),
+};
+
+function load(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+
+function syncSeen(prs) {
+  const open = new Map(prs.map((pr) => [pr.id, pr.changed_at]));
+  if (ui.seen === null) {
+    ui.seen = Object.fromEntries(open);
+  } else {
+    ui.seen = Object.fromEntries(Object.entries(ui.seen).filter(([id]) => open.has(id)));
+  }
+  save(SEEN_KEY, ui.seen);
+}
+
+function markSeen(row) {
+  if (!row.classList.contains("pw-fresh")) return;
+  ui.seen[row.dataset.seenPr] = row.dataset.changed;
+  save(SEEN_KEY, ui.seen);
+  row.classList.remove("pw-fresh");
+  row.querySelector(".pw-fresh-label")?.remove();
+  const box = row.closest(".Box");
+  const remaining = box.querySelectorAll(".pw-fresh").length;
+  const counter = box.querySelector(".pw-fresh-count");
+  if (counter && remaining) counter.textContent = `${remaining} unread`;
+  if (counter && !remaining) counter.remove();
+}
+
+function render() {
+  const { state } = ui;
+  if (ui.version && state.version.current !== ui.version) return location.reload();
+  ui.version = state.version.current;
+  syncSeen(state.prs);
+  elements.update.innerHTML = updateBanner(state.version);
+  syncUpdateWatch();
+  applyTheme(state.settings.theme);
+  elements.board.innerHTML = board(state, ui);
+  elements.queue.innerHTML = reviewQueue(state, ui);
+  elements.layout.classList.toggle("pw-layout--queue", state.settings.review_queue);
+  const count = attentionCount(state);
+  document.title = count ? `(${count}) ${TITLE}` : TITLE;
+  const favicon = count ? FAVICONS.attention : FAVICONS.idle;
+  if (elements.favicon.getAttribute("href") !== favicon) elements.favicon.setAttribute("href", favicon);
+  const status = pollStatus(state);
+  elements.status.textContent = status.text;
+  elements.status.classList.toggle("color-fg-danger", status.failed);
+  syncPollButton();
+}
+
+let pollWatch = null;
+
+function syncPollButton() {
+  const polling = Boolean(ui.state?.polling);
+  elements.pollButton.disabled = polling;
+  elements.pollButton.textContent = polling ? "Polling…" : "Poll now";
+  clearTimeout(pollWatch);
+  if (polling) pollWatch = setTimeout(refresh, POLL_WATCH_MS);
+}
+
+let updateWatch = null;
+
+function syncUpdateWatch() {
+  clearTimeout(updateWatch);
+  if (ui.state?.version.updating) updateWatch = setTimeout(watchUpdate, UPDATE_WATCH_MS);
+}
+
+async function watchUpdate() {
+  try {
+    ui.state = await api.state();
+  } catch {
+    updateWatch = setTimeout(watchUpdate, UPDATE_WATCH_MS);
+    return;
+  }
+  render();
+}
+
+elements.update.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-update]")) return;
+  event.target.closest("[data-update]").disabled = true;
+  run(api.update);
+});
+
+function showFlash(message, kind = "error") {
+  elements.flash.innerHTML = message ? html`<div class="flash flash-${kind}">${message}</div>` : "";
+}
+
+const showError = (message) => showFlash(message);
+
+async function run(task) {
+  try {
+    ui.state = await task();
+    showError("");
+    render();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+const refresh = () => run(api.state);
+const menuOpen = () => elements.layout.querySelector("details.dropdown[open]") !== null;
+const findPr = (id) => ui.state.prs.find((pr) => pr.id === id);
+
+const nudges = initNudges({
+  dialog: document.getElementById("nudge"),
+  onPosted: (result, login) => {
+    ui.state = result.state;
+    render();
+    const link = html`<a href="${result.url}" target="_blank" rel="noopener noreferrer">View comment</a>`;
+    elements.flash.innerHTML = html`<div class="flash flash-success">Nudge posted to ${login}. ${link}</div>`;
+  },
+});
+
+elements.pollButton.addEventListener("click", async () => {
+  elements.pollButton.disabled = true;
+  elements.pollButton.textContent = "Polling…";
+  await run(async () => {
+    await api.poll();
+    return api.state();
+  });
+  syncPollButton();
+});
+
+elements.summaryButton.addEventListener("click", async () => {
+  if (!ui.state) return;
+  try {
+    await navigator.clipboard.writeText(standupSummary(ui.state));
+    showFlash("Summary copied, paste it in your team chat", "success");
+  } catch (error) {
+    showError(`Could not copy the summary: ${error.message}`);
+  }
+});
+
+elements.layout.addEventListener("click", (event) => {
+  const row = event.target.closest("[data-seen-pr]");
+  if (row) markSeen(row);
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const { action, days, pr, login, waited } = button.dataset;
+  if (action === "unsnooze") run(() => api.unsnooze(pr));
+  if (action === "snooze") run(() => api.snooze(pr, days === "change" ? null : Number(days)));
+  if (action === "nudge") nudges.open(findPr(pr), login, Number(waited));
+});
+
+elements.board.addEventListener(
+  "toggle",
+  (event) => {
+    const box = event.target;
+    if (!box.matches("details[data-collapse]") || ui.open[box.dataset.collapse] === box.open) return;
+    ui.open[box.dataset.collapse] = box.open;
+    save(OPEN_KEY, ui.open);
+  },
+  true,
+);
+
+initSettings({
+  dialog: document.getElementById("settings"),
+  button: document.getElementById("open-settings"),
+  onPreview: (theme) => applyTheme(theme ?? ui.state?.settings.theme),
+  onSaved: async ({ message, error }) => {
+    if (error) return showError(error);
+    await refresh();
+    showFlash(message, "success");
+  },
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !ui.state?.version.updating) refresh();
+});
+
+setInterval(() => {
+  if (!document.hidden && !menuOpen() && !ui.state?.version.updating) refresh();
+}, REFRESH_MS);
+
+refresh();
