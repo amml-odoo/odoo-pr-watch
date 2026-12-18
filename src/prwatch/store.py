@@ -1,0 +1,252 @@
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from prwatch.models import Action, CheckState, PullRequest, Role
+
+MIGRATIONS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS prs (
+        id TEXT PRIMARY KEY, repo TEXT, number INTEGER, title TEXT, url TEXT, is_draft INTEGER,
+        mergeable TEXT, review TEXT, reviewers TEXT, head_sha TEXT, base_ref TEXT, head_ref TEXT, action TEXT,
+        open INTEGER NOT NULL DEFAULT 1, closed_as TEXT, created_at TEXT, updated_at TEXT,
+        first_seen TEXT, last_seen TEXT
+    );
+    CREATE TABLE IF NOT EXISTS checks (
+        pr_id TEXT, sha TEXT, name TEXT, state TEXT, url TEXT, finished_at TEXT,
+        PRIMARY KEY (pr_id, sha, name)
+    );
+    CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, pr_id TEXT, kind TEXT, message TEXT
+    );
+    CREATE TABLE IF NOT EXISTS polls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, ok INTEGER, error TEXT, pr_count INTEGER
+    )
+    """,
+    """
+    ALTER TABLE prs RENAME COLUMN review TO review_decision;
+    ALTER TABLE prs ADD COLUMN role TEXT NOT NULL DEFAULT 'author';
+    ALTER TABLE prs ADD COLUMN author TEXT;
+    ALTER TABLE prs ADD COLUMN merge_state TEXT;
+    ALTER TABLE prs ADD COLUMN task_id TEXT;
+    ALTER TABLE prs ADD COLUMN unresolved_threads INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE prs ADD COLUMN unresolved_url TEXT;
+    ALTER TABLE prs ADD COLUMN requested_me_at TEXT;
+    ALTER TABLE prs ADD COLUMN behind_by INTEGER;
+    ALTER TABLE prs ADD COLUMN fingerprint TEXT;
+    CREATE TABLE snoozes (pr_id TEXT PRIMARY KEY, until TEXT, fingerprint TEXT, created_at TEXT NOT NULL)
+    """,
+    """
+    ALTER TABLE prs ADD COLUMN task_ids TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE prs DROP COLUMN task_id
+    """,
+    """
+    ALTER TABLE prs DROP COLUMN task_ids;
+    ALTER TABLE prs ADD COLUMN tasks TEXT NOT NULL DEFAULT '[]'
+    """,
+    """
+    ALTER TABLE prs ADD COLUMN requested_teams TEXT NOT NULL DEFAULT '[]'
+    """,
+)
+
+DASHBOARD_COLUMNS = (
+    "id",
+    "role",
+    "repo",
+    "number",
+    "title",
+    "url",
+    "author",
+    "is_draft",
+    "base_ref",
+    "action",
+    "tasks",
+    "unresolved_threads",
+    "unresolved_url",
+    "requested_me_at",
+    "requested_teams",
+    "behind_by",
+    "reviewers",
+    "updated_at",
+)
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.con = sqlite3.connect(path, timeout=30, isolation_level=None)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA journal_mode = WAL")
+        self._migrate()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.con.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.con.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self.con.execute("ROLLBACK")
+            raise
+        self.con.execute("COMMIT")
+
+    @property
+    def schema_version(self) -> int:
+        return self.con.execute("PRAGMA user_version").fetchone()[0]
+
+    def _migrate(self) -> None:
+        if self.schema_version >= len(MIGRATIONS):
+            return
+        with self.transaction():
+            current = self.schema_version
+            for number, script in enumerate(MIGRATIONS[current:], start=current + 1):
+                for statement in filter(None, (part.strip() for part in script.split(";"))):
+                    self.con.execute(statement)
+                self.con.execute(f"PRAGMA user_version = {number}")
+
+    def known_prs(self) -> dict[str, sqlite3.Row]:
+        return {row["id"]: row for row in self.con.execute("SELECT * FROM prs")}
+
+    def check_states(self, pr_id: str, sha: str) -> dict[str, CheckState]:
+        rows = self.con.execute("SELECT name, state FROM checks WHERE pr_id = ? AND sha = ?", (pr_id, sha))
+        return {row["name"]: CheckState(row["state"]) for row in rows}
+
+    def save_pull_request(self, pr: PullRequest, action: Action, fingerprint: str, now: str) -> None:
+        reviewers = json.dumps([asdict(reviewer) for reviewer in pr.reviewers])
+        self.con.execute(
+            """
+            INSERT INTO prs (id, role, repo, number, title, url, author, is_draft, mergeable, merge_state,
+                review_decision, reviewers, head_sha, base_ref, head_ref, action, tasks, unresolved_threads,
+                unresolved_url, requested_me_at, requested_teams, behind_by, fingerprint, open, closed_as, created_at,
+                updated_at, first_seen, last_seen)
+            VALUES (:id, :role, :repo, :number, :title, :url, :author, :is_draft, :mergeable, :merge_state,
+                :review_decision, :reviewers, :head_sha, :base_ref, :head_ref, :action, :tasks,
+                :unresolved_threads, :unresolved_url, :requested_me_at, :requested_teams, :behind_by, :fingerprint,
+                1, NULL, :created_at, :updated_at, :now, :now)
+            ON CONFLICT (id) DO UPDATE SET
+                role = excluded.role, title = excluded.title, author = excluded.author,
+                is_draft = excluded.is_draft, mergeable = excluded.mergeable, merge_state = excluded.merge_state,
+                review_decision = excluded.review_decision, reviewers = excluded.reviewers,
+                head_sha = excluded.head_sha, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
+                action = excluded.action, tasks = excluded.tasks,
+                unresolved_threads = excluded.unresolved_threads, unresolved_url = excluded.unresolved_url,
+                requested_me_at = excluded.requested_me_at,
+                requested_teams = excluded.requested_teams, behind_by = excluded.behind_by,
+                fingerprint = excluded.fingerprint, open = 1, closed_as = NULL,
+                updated_at = excluded.updated_at, last_seen = excluded.last_seen
+            """,
+            {
+                **{
+                    key: value
+                    for key, value in asdict(pr).items()
+                    if key not in ("checks", "reviewers", "tasks", "requested_teams")
+                },
+                "reviewers": reviewers,
+                "action": action,
+                "tasks": json.dumps([asdict(task) for task in pr.tasks]),
+                "requested_teams": json.dumps(pr.requested_teams),
+                "fingerprint": fingerprint,
+                "now": now,
+            },
+        )
+        for check in pr.checks:
+            self.con.execute(
+                """
+                INSERT INTO checks (pr_id, sha, name, state, url, finished_at) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (pr_id, sha, name) DO UPDATE SET state = excluded.state, url = excluded.url,
+                    finished_at = CASE WHEN excluded.state != checks.state THEN excluded.finished_at
+                                       ELSE checks.finished_at END
+                """,
+                (pr.id, pr.head_sha, check.name, check.state, check.url, now if check.state.final else None),
+            )
+        self.con.execute("DELETE FROM checks WHERE pr_id = ? AND sha != ?", (pr.id, pr.head_sha))
+
+    def close_pull_request(self, pr_id: str, closed_as: str, now: str) -> None:
+        self.con.execute("UPDATE prs SET open = 0, closed_as = ?, last_seen = ? WHERE id = ?", (closed_as, now, pr_id))
+        self.unsnooze(pr_id)
+
+    def add_event(self, now: str, pr_id: str | None, kind: str, message: str) -> None:
+        self.con.execute(
+            "INSERT INTO events (ts, pr_id, kind, message) VALUES (?, ?, ?, ?)", (now, pr_id, kind, message)
+        )
+
+    def record_poll(self, now: str, *, ok: bool, error: str | None = None, pr_count: int = 0) -> None:
+        self.con.execute(
+            "INSERT INTO polls (ts, ok, error, pr_count) VALUES (?, ?, ?, ?)", (now, int(ok), error, pr_count)
+        )
+
+    def last_poll(self) -> dict[str, Any] | None:
+        row = self.con.execute("SELECT ts, ok, error, pr_count FROM polls ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def last_successful_poll_at(self) -> str | None:
+        row = self.con.execute("SELECT ts FROM polls WHERE ok = 1 ORDER BY id DESC LIMIT 1").fetchone()
+        return row["ts"] if row else None
+
+    def has_running_checks(self) -> bool:
+        row = self.con.execute(
+            """
+            SELECT 1 FROM checks c JOIN prs p ON p.id = c.pr_id AND p.head_sha = c.sha
+            WHERE p.open = 1 AND p.role = ? AND c.state = ? LIMIT 1
+            """,
+            (Role.AUTHOR, CheckState.PENDING),
+        ).fetchone()
+        return row is not None
+
+    def snooze(self, pr_id: str, until: str | None, now: str) -> bool:
+        row = self.con.execute("SELECT fingerprint FROM prs WHERE id = ? AND open = 1", (pr_id,)).fetchone()
+        if row is None:
+            return False
+        self.con.execute(
+            "INSERT OR REPLACE INTO snoozes (pr_id, until, fingerprint, created_at) VALUES (?, ?, ?, ?)",
+            (pr_id, until, None if until else row["fingerprint"], now),
+        )
+        return True
+
+    def unsnooze(self, pr_id: str) -> None:
+        self.con.execute("DELETE FROM snoozes WHERE pr_id = ?", (pr_id,))
+
+    def snooze_for(self, pr_id: str) -> dict[str, Any] | None:
+        row = self.con.execute("SELECT until, fingerprint FROM snoozes WHERE pr_id = ?", (pr_id,)).fetchone()
+        return dict(row) if row else None
+
+    def open_pull_requests(self) -> list[dict[str, Any]]:
+        columns = ", ".join(f"p.{column}" for column in DASHBOARD_COLUMNS)
+        rows = self.con.execute(
+            f"""
+            SELECT {columns}, s.until AS snooze_until, s.pr_id IS NOT NULL AS snoozed
+            FROM prs p LEFT JOIN snoozes s ON s.pr_id = p.id
+            WHERE p.open = 1 ORDER BY p.updated_at DESC
+            """
+        ).fetchall()
+        checks: dict[str, list[dict[str, Any]]] = {}
+        for row in self.con.execute(
+            """
+            SELECT c.pr_id, c.name, c.state, c.url, c.finished_at FROM checks c
+            JOIN prs p ON p.id = c.pr_id AND p.head_sha = c.sha WHERE p.open = 1 ORDER BY c.name
+            """
+        ):
+            checks.setdefault(row["pr_id"], []).append({key: row[key] for key in ("name", "state", "url")})
+        prs = []
+        for row in rows:
+            pr = {key: row[key] for key in DASHBOARD_COLUMNS}
+            pr["is_draft"] = bool(pr["is_draft"])
+            pr["reviewers"] = json.loads(pr["reviewers"] or "[]")
+            pr["tasks"] = json.loads(pr["tasks"])
+            pr["requested_teams"] = json.loads(pr["requested_teams"])
+            pr["checks"] = checks.get(pr["id"], [])
+            pr["snooze"] = {"until": row["snooze_until"]} if row["snoozed"] else None
+            prs.append(pr)
+        return prs

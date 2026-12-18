@@ -1,0 +1,70 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from prwatch.config import Config
+
+UNIT_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+POLL_SERVICE = "prwatch-poll.service"
+POLL_TIMER = "prwatch-poll.timer"
+UI_SERVICE = "prwatch-ui.service"
+
+
+def render_units(config: Config, python: str = sys.executable, path_env: str | None = None) -> dict[str, str]:
+    path_env = path_env or os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return {
+        POLL_SERVICE: f"""[Unit]
+Description=prwatch: poll open GitHub pull requests
+
+[Service]
+Type=oneshot
+Environment=PATH={path_env}
+ExecStart={python} -m prwatch poll --auto
+KillMode=process
+""",
+        POLL_TIMER: f"""[Unit]
+Description=prwatch: check pull requests every {config.active_minutes} min while CI runs
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={config.active_minutes}min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+""",
+        UI_SERVICE: f"""[Unit]
+Description=prwatch: local pull request dashboard
+
+[Service]
+Environment=PATH={path_env}
+ExecStart={python} -m prwatch ui
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+""",
+    }
+
+
+def _systemctl(*args: str, check: bool = True) -> None:
+    subprocess.run(["systemctl", "--user", *args], check=check)
+
+
+def install(config: Config) -> list[str]:
+    UNIT_DIR.mkdir(parents=True, exist_ok=True)
+    units = render_units(config)
+    for name, content in units.items():
+        (UNIT_DIR / name).write_text(content)
+    _systemctl("daemon-reload")
+    _systemctl("enable", POLL_TIMER, UI_SERVICE)
+    _systemctl("restart", POLL_TIMER, UI_SERVICE)
+    return list(units)
+
+
+def uninstall() -> None:
+    _systemctl("disable", "--now", POLL_TIMER, UI_SERVICE, check=False)
+    for name in (POLL_SERVICE, POLL_TIMER, UI_SERVICE):
+        (UNIT_DIR / name).unlink(missing_ok=True)
+    _systemctl("daemon-reload")

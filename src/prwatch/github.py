@@ -1,0 +1,239 @@
+import json
+import shutil
+import subprocess
+from collections.abc import Sequence
+from typing import Any, Protocol
+
+from prwatch.models import Check, CheckState, PullRequest, Reviewer, ReviewerState, Role
+from prwatch.rules import extract_tasks
+
+SEARCH_QUERY = """
+query($q: String!, $cursor: String) {
+  viewer { login }
+  search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        id number title url isDraft isCrossRepository mergeable mergeStateStatus reviewDecision
+        createdAt updatedAt baseRefName headRefName
+        author { login }
+        repository { nameWithOwner }
+        latestOpinionatedReviews(first: 20) { nodes { state author { login } } }
+        reviewRequests(first: 20) { nodes { requestedReviewer { ... on Actor { login } ... on Team { slug } } } }
+        timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 50) {
+          nodes {
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on Actor { login } ... on Team { slug } } }
+          }
+        }
+        reviewThreads(first: 100) { nodes { isResolved comments(first: 1) { nodes { url } } } }
+        history: commits(first: 100) { nodes { commit { message } } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { name status conclusion detailsUrl }
+          ... on StatusContext { context state targetUrl }
+        } } } } } }
+      }
+    }
+  }
+}
+"""
+
+CHECK_RUN_CONCLUSIONS = {
+    "SUCCESS": CheckState.SUCCESS,
+    "FAILURE": CheckState.FAILURE,
+    "TIMED_OUT": CheckState.FAILURE,
+    "STARTUP_FAILURE": CheckState.FAILURE,
+    "ACTION_REQUIRED": CheckState.FAILURE,
+    "CANCELLED": CheckState.CANCELLED,
+    "NEUTRAL": CheckState.NEUTRAL,
+    "SKIPPED": CheckState.SKIPPED,
+    "STALE": CheckState.NEUTRAL,
+}
+STATUS_STATES = {
+    "SUCCESS": CheckState.SUCCESS,
+    "FAILURE": CheckState.FAILURE,
+    "ERROR": CheckState.ERROR,
+    "PENDING": CheckState.PENDING,
+    "EXPECTED": CheckState.PENDING,
+}
+REVIEW_STATES = {"APPROVED": ReviewerState.APPROVED, "CHANGES_REQUESTED": ReviewerState.CHANGES}
+COMPARE_BATCH = 25
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+class PullRequestSource(Protocol):
+    def pull_requests(self, query: str, role: Role) -> list[PullRequest]: ...
+
+    def final_states(self, ids: Sequence[str]) -> dict[str, str]: ...
+
+    def behind_by(self, prs: Sequence[PullRequest]) -> dict[str, int]: ...
+
+
+class GitHubClient:
+    def __init__(self, executable: str = "gh", timeout: int = 120):
+        self.executable = executable
+        self.timeout = timeout
+
+    def graphql(self, query: str, variables: dict[str, str] | None = None, *, allow_partial: bool = False) -> dict:
+        if not shutil.which(self.executable):
+            raise GitHubError(f"GitHub CLI '{self.executable}' not found in PATH")
+        command = [self.executable, "api", "graphql", "-f", f"query={query}"]
+        for key, value in (variables or {}).items():
+            command += ["-f", f"{key}={value}"]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=self.timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise GitHubError(f"gh timed out after {self.timeout}s") from exc
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            raise GitHubError(result.stderr.strip() or f"gh exited with {result.returncode}") from None
+        data, errors = payload.get("data"), payload.get("errors") or []
+        if errors and not (allow_partial and data):
+            raise GitHubError("; ".join(error.get("message", "unknown error") for error in errors))
+        if data is None:
+            raise GitHubError(result.stderr.strip() or "GitHub returned no data")
+        return data
+
+    def pull_requests(self, query: str, role: Role) -> list[PullRequest]:
+        prs: list[PullRequest] = []
+        cursor = None
+        while True:
+            variables = {"q": query} | ({"cursor": cursor} if cursor else {})
+            data = self.graphql(SEARCH_QUERY, variables)
+            viewer = data["viewer"]["login"]
+            page = data["search"]
+            prs += [parse_pull_request(node, role, viewer) for node in page["nodes"] if node and node.get("id")]
+            if not page["pageInfo"]["hasNextPage"]:
+                return prs
+            cursor = page["pageInfo"]["endCursor"]
+
+    def final_states(self, ids: Sequence[str]) -> dict[str, str]:
+        if not ids:
+            return {}
+        ids_literal = json.dumps(list(ids))
+        query = f"query {{ nodes(ids: {ids_literal}) {{ ... on PullRequest {{ id state }} }} }}"
+        data = self.graphql(query, allow_partial=True)
+        return {node["id"]: node["state"] for node in data["nodes"] if node}
+
+    def behind_by(self, prs: Sequence[PullRequest]) -> dict[str, int]:
+        targets = [pr for pr in prs if not pr.is_cross_repo and pr.head_ref and pr.base_ref]
+        behind: dict[str, int] = {}
+        for start in range(0, len(targets), COMPARE_BATCH):
+            batch = targets[start : start + COMPARE_BATCH]
+            fields = " ".join(_compare_field(index, pr) for index, pr in enumerate(batch))
+            data = self.graphql(f"query {{ {fields} }}", allow_partial=True)
+            for index, pr in enumerate(batch):
+                compare = ((data.get(f"pr{index}") or {}).get("ref") or {}).get("compare")
+                if compare:
+                    behind[pr.id] = compare["behindBy"]
+        return behind
+
+
+def _compare_field(index: int, pr: PullRequest) -> str:
+    owner, name = pr.repo.split("/", 1)
+    ref = json.dumps(f"refs/heads/{pr.base_ref}")
+    return (
+        f"pr{index}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+        f"{{ ref(qualifiedName: {ref}) {{ compare(headRef: {json.dumps(pr.head_ref)}) {{ behindBy }} }} }}"
+    )
+
+
+def _reviewer_name(reviewer: dict | None) -> str | None:
+    reviewer = reviewer or {}
+    return reviewer.get("login") or reviewer.get("slug")
+
+
+def parse_check(node: dict[str, Any]) -> Check | None:
+    kind = node.get("__typename")
+    if kind == "CheckRun":
+        if node["status"] != "COMPLETED":
+            return Check(node["name"], CheckState.PENDING, node.get("detailsUrl"))
+        return Check(
+            node["name"],
+            CHECK_RUN_CONCLUSIONS.get(node.get("conclusion") or "", CheckState.NEUTRAL),
+            node.get("detailsUrl"),
+        )
+    if kind == "StatusContext":
+        return Check(node["context"], STATUS_STATES.get(node["state"], CheckState.PENDING), node.get("targetUrl"))
+    return None
+
+
+def parse_checks(node: dict[str, Any]) -> tuple[Check, ...]:
+    commits = node["commits"]["nodes"]
+    rollup = (commits[0]["commit"].get("statusCheckRollup") or {}) if commits else {}
+    checks: dict[str, Check] = {}
+    for context in (rollup.get("contexts") or {}).get("nodes", []):
+        if context and (check := parse_check(context)):
+            checks[check.name] = check
+    return tuple(sorted(checks.values(), key=lambda check: check.name))
+
+
+def review_request_times(node: dict[str, Any]) -> dict[str, str]:
+    times: dict[str, str] = {}
+    for event in node["timelineItems"]["nodes"]:
+        if event and (name := _reviewer_name(event.get("requestedReviewer"))):
+            times[name] = event["createdAt"]
+    return times
+
+
+def parse_reviewers(node: dict[str, Any], requested_at: dict[str, str]) -> tuple[Reviewer, ...]:
+    reviewers: dict[str, Reviewer] = {}
+    for review in node["latestOpinionatedReviews"]["nodes"]:
+        login = (review.get("author") or {}).get("login")
+        state = REVIEW_STATES.get(review["state"])
+        if login and state:
+            reviewers[login] = Reviewer(login, state)
+    for request in node["reviewRequests"]["nodes"]:
+        requested = request.get("requestedReviewer") or {}
+        if name := _reviewer_name(requested):
+            reviewers[name] = Reviewer(name, ReviewerState.REQUESTED, requested_at.get(name), "slug" in requested)
+    return tuple(reviewers.values())
+
+
+def teams_requesting_me(reviewers: tuple[Reviewer, ...], viewer: str) -> tuple[Reviewer, ...]:
+    pending = [reviewer for reviewer in reviewers if reviewer.state is ReviewerState.REQUESTED]
+    if any(reviewer.login == viewer for reviewer in pending):
+        return ()
+    return tuple(reviewer for reviewer in pending if reviewer.is_team)
+
+
+def parse_pull_request(node: dict[str, Any], role: Role, viewer: str) -> PullRequest:
+    commits = node["commits"]["nodes"]
+    requested_at = review_request_times(node)
+    reviewers = parse_reviewers(node, requested_at)
+    teams = teams_requesting_me(reviewers, viewer) if role is Role.REVIEWER else ()
+    team_requested_at = min((team.requested_at for team in teams if team.requested_at), default=None)
+    unresolved = [thread for thread in node["reviewThreads"]["nodes"] if not thread["isResolved"]]
+    first_comment = next(
+        (thread["comments"]["nodes"][0]["url"] for thread in unresolved if thread["comments"]["nodes"]), None
+    )
+    return PullRequest(
+        id=node["id"],
+        role=role,
+        repo=node["repository"]["nameWithOwner"],
+        number=node["number"],
+        title=node["title"],
+        url=node["url"],
+        author=(node.get("author") or {}).get("login", "ghost"),
+        is_draft=node["isDraft"],
+        mergeable=node["mergeable"],
+        merge_state=node["mergeStateStatus"],
+        review_decision=node["reviewDecision"],
+        base_ref=node["baseRefName"],
+        head_ref=node["headRefName"],
+        head_sha=commits[0]["commit"]["oid"] if commits else "",
+        is_cross_repo=node["isCrossRepository"],
+        created_at=node["createdAt"],
+        updated_at=node["updatedAt"],
+        checks=parse_checks(node),
+        reviewers=reviewers,
+        unresolved_threads=len(unresolved),
+        unresolved_url=first_comment,
+        requested_me_at=(requested_at.get(viewer) or team_requested_at) if role is Role.REVIEWER else None,
+        requested_teams=tuple(team.login for team in teams),
+        tasks=extract_tasks(item["commit"]["message"] for item in node["history"]["nodes"]),
+    )
