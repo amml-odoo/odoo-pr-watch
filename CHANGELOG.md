@@ -3,6 +3,17 @@
 Each release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes are the section below. The
 dashboard's update banner links to that release.
 
+## Unreleased
+
+### Added
+
+- `prwatch start`, `prwatch stop` and `prwatch restart` control the dashboard service. Polling and
+  notifications keep running while the dashboard is stopped.
+
+### Fixed
+
+- The "No checks reported" badge no longer stretches across the whole Checks column.
+
 ## 0.4.0 - 2026-12-18
 
 ### Added

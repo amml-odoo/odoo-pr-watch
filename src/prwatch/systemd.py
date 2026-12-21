@@ -73,6 +73,14 @@ def update_timer(config: Config) -> bool:
     return True
 
 
+def dashboard_installed() -> bool:
+    return (UNIT_DIR / UI_SERVICE).exists()
+
+
+def control_dashboard(action: str) -> int:
+    return subprocess.run(["systemctl", "--user", action, UI_SERVICE], check=False).returncode
+
+
 def uninstall() -> None:
     _systemctl("disable", "--now", POLL_TIMER, UI_SERVICE, check=False)
     for name in (POLL_SERVICE, POLL_TIMER, UI_SERVICE):

@@ -34,7 +34,7 @@ uv run pytest -q
 ```
 
 - prwatch is installed in editable mode: `uv tool install --force --editable . && prwatch install`.
-- Restart the dashboard after Python changes: `systemctl --user restart prwatch-ui.service`. Static files are
+- Restart the dashboard after Python changes: `prwatch restart`. Static files are
   served from the source tree, so HTML, CSS and JS changes only need a page reload.
 - Run lint and tests once at the end of a change set, not after every edit.
 

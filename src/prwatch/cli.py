@@ -89,6 +89,23 @@ def cmd_uninstall(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+SERVICE_DONE = {
+    "start": "Dashboard started: http://127.0.0.1:{port}/",
+    "stop": "Dashboard stopped. Polling and notifications continue; it starts again at login or with prwatch start.",
+    "restart": "Dashboard restarted: http://127.0.0.1:{port}/",
+}
+
+
+def cmd_service(config: Config, args: argparse.Namespace) -> int:
+    if not systemd.dashboard_installed():
+        print("The dashboard service is not installed. Run prwatch install first.", file=sys.stderr)
+        return 1
+    code = systemd.control_dashboard(args.command)
+    if code == 0:
+        print(SERVICE_DONE[args.command].format(port=config.port))
+    return code
+
+
 def cmd_config(config: Config, args: argparse.Namespace) -> int:
     print(f"# {args.config}{'' if args.config.exists() else ' (not created, showing defaults)'}")
     print(config.to_toml(), end="")
@@ -118,6 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
         handler=cmd_install
     )
     commands.add_parser("uninstall", help="remove the systemd units").set_defaults(handler=cmd_uninstall)
+    commands.add_parser("start", help="start the dashboard service").set_defaults(handler=cmd_service)
+    commands.add_parser("stop", help="stop the dashboard service; polling continues").set_defaults(handler=cmd_service)
+    commands.add_parser("restart", help="restart the dashboard service").set_defaults(handler=cmd_service)
     commands.add_parser("config", help="show the effective configuration").set_defaults(handler=cmd_config)
     return parser
 

@@ -44,10 +44,12 @@ curl -s http://127.0.0.1:8765/api/state | head -c 80; echo         # expect JSON
 
 Then open <http://127.0.0.1:8765/>.
 
-### Update, reconfigure, remove
+### Stop, update, reconfigure, remove
 
 | Task | Commands |
 |---|---|
+| Stop or start the dashboard | `prwatch stop` / `prwatch start`; polling and notifications keep running while it is stopped, and it starts again at login |
+| Restart the dashboard | `prwatch restart` |
 | Update | **Update now** in the dashboard banner when a new release is out, or `uv tool install --force git+https://github.com/amml-odoo/odoo-pr-watch && prwatch install` |
 | Change settings | dashboard **Settings**, or edit `~/.config/prwatch/config.toml` (see [Configuration](#configuration)) and run `prwatch install` |
 | Remove | `prwatch uninstall && uv tool uninstall prwatch`; history stays in `~/.local/share/prwatch/` until you delete it |
@@ -56,7 +58,7 @@ Then open <http://127.0.0.1:8765/>.
 
 | Symptom | Look at | Usual fix |
 |---|---|---|
-| Dashboard does not load | `journalctl --user -u prwatch-ui.service -n 50` | port taken: set `port = 8766`, then `prwatch install` |
+| Dashboard does not load | `journalctl --user -u prwatch-ui.service -n 50` | `prwatch restart`; port taken: set `port = 8766`, then `prwatch install` |
 | Board never updates | `journalctl --user -u prwatch-poll.service -n 50` | `gh auth status`; then `prwatch install` from a shell where `gh` works |
 | "Last poll failed" on the dashboard | the message next to "Poll now" | usually `gh` authentication or network |
 | No desktop notifications | `command -v notify-send` | `sudo apt install libnotify-bin` |
@@ -72,6 +74,7 @@ Then open <http://127.0.0.1:8765/>.
 | `prwatch status` | Print the board in the terminal. |
 | `prwatch ui [--open] [--port N]` | Serve the dashboard. |
 | `prwatch install` / `uninstall` | Add or remove the systemd user units. Re-run `install` after changing the config. |
+| `prwatch start` / `stop` / `restart` | Start, stop or restart the dashboard service. Polling and notifications keep running while it is stopped, and it starts again at login. |
 | `prwatch config` | Show the effective configuration. |
 
 ## Configuration
