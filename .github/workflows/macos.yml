@@ -1,0 +1,88 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Lint and tests
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run pytest -q
+
+      - name: Install prwatch
+        run: |
+          uv tool install .
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p ~/.config/prwatch
+          echo 'daily_pun = "off"' > ~/.config/prwatch/config.toml
+
+      - name: Launch agents, dashboard, start, stop, restart, uninstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          answers() {
+            for _ in $(seq 1 30); do
+              curl -sf -o /dev/null http://127.0.0.1:8765/api/state && return 0
+              sleep 1
+            done
+            echo "dashboard does not answer"; return 1
+          }
+          silent() {
+            for _ in $(seq 1 30); do
+              curl -sf -o /dev/null http://127.0.0.1:8765/api/state || return 0
+              sleep 1
+            done
+            echo "dashboard still answers"; return 1
+          }
+          loaded() { launchctl list | grep "prwatch.$1\$" > /dev/null; }
+          unloaded() { if loaded "$1"; then echo "prwatch.$1 is still loaded"; return 1; fi; }
+
+          prwatch install
+          loaded ui
+          loaded poll
+          answers
+          curl -sf -o "$RUNNER_TEMP/state.json" http://127.0.0.1:8765/api/state
+          head -c 80 "$RUNNER_TEMP/state.json"; echo
+
+          prwatch stop
+          unloaded ui
+          silent
+          loaded poll
+
+          prwatch start
+          loaded ui
+          answers
+
+          prwatch restart
+          answers
+
+          prwatch install
+          loaded ui
+          loaded poll
+          answers
+
+          prwatch uninstall
+          unloaded ui
+          unloaded poll
+          test ! -e ~/Library/LaunchAgents/prwatch.ui.plist
+
+      - name: Logs
+        if: failure()
+        run: |
+          launchctl list | grep prwatch || true
+          tail -n 50 ~/Library/Logs/prwatch/*.log || true

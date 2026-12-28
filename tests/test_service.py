@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from prwatch import cli, systemd
+from prwatch import cli, service, systemd
 
 
 class Systemctl:
@@ -18,6 +18,7 @@ class Systemctl:
 @pytest.fixture
 def systemctl(monkeypatch, tmp_path):
     fake = Systemctl()
+    monkeypatch.setattr(service.sys, "platform", "linux")
     monkeypatch.setattr(systemd, "UNIT_DIR", tmp_path / "units")
     monkeypatch.setattr(systemd.subprocess, "run", fake)
     return fake

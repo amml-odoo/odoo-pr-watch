@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from prwatch import systemd
 from prwatch.github import GitHubError
 from prwatch.systemd import UPDATE_UNIT
 from prwatch.updates import Install, UpdateError, Updater, detect_install, newest, parse_version
@@ -70,6 +71,7 @@ def make_updater(tmp_path, system, clock, tags=("v0.3.0", "v0.4.0", "nightly"), 
         locate=lambda name: f"/home/me/.local/bin/{name}",
         clock=clock,
         current="0.3.0",
+        service=systemd,
     )
     updater.fetched = fetched
     return updater
