@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -82,6 +82,10 @@ MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE prs ADD COLUMN head_at TEXT
     """,
+    """
+    ALTER TABLE prs ADD COLUMN snapshot TEXT;
+    ALTER TABLE prs ADD COLUMN change_log TEXT NOT NULL DEFAULT '[]'
+    """,
 )
 
 DASHBOARD_COLUMNS = (
@@ -104,6 +108,7 @@ DASHBOARD_COLUMNS = (
     "reply_at",
     "reply_url",
     "changed_at",
+    "change_log",
     "behind_by",
     "reviewers",
     "updated_at",
@@ -187,7 +192,16 @@ class Store:
         )
         return cursor.rowcount > 0
 
-    def save_pull_request(self, pr: PullRequest, action: Action, fingerprint: str, now: str) -> None:
+    def save_pull_request(
+        self,
+        pr: PullRequest,
+        action: Action,
+        fingerprint: str,
+        now: str,
+        snapshot: dict[str, Any] | None = None,
+        change_log: Sequence[dict[str, Any]] = (),
+        changed: bool = True,
+    ) -> None:
         reviewers = json.dumps([asdict(reviewer) for reviewer in pr.reviewers])
         reply = pr.awaiting_reply
         back = pr.back_to_you
@@ -199,13 +213,14 @@ class Store:
                 unresolved_url, requested_me_at, requested_teams, reply_from, reply_at, reply_url, behind_by,
                 additions, deletions, changed_files, review_sha, review_at, back_commits, back_reply_from,
                 back_reply_at, back_reply_url,
-                fingerprint, changed_at, open, closed_as, created_at, updated_at, first_seen, last_seen)
+                fingerprint, changed_at, snapshot, change_log, open, closed_as, created_at, updated_at, first_seen,
+                last_seen)
             VALUES (:id, :role, :repo, :number, :title, :url, :author, :is_draft, :mergeable, :merge_state,
                 :review_decision, :reviewers, :head_sha, :head_at, :base_ref, :head_ref, :action, :tasks,
                 :unresolved_threads, :unresolved_url, :requested_me_at, :requested_teams, :reply_from, :reply_at,
                 :reply_url, :behind_by, :additions, :deletions, :changed_files, :review_sha, :review_at,
                 :back_commits, :back_reply_from, :back_reply_at, :back_reply_url,
-                :fingerprint, :now, 1, NULL, :created_at, :updated_at, :now, :now)
+                :fingerprint, :now, :snapshot, :change_log, 1, NULL, :created_at, :updated_at, :now, :now)
             ON CONFLICT (id) DO UPDATE SET
                 role = excluded.role, title = excluded.title, author = excluded.author,
                 is_draft = excluded.is_draft, mergeable = excluded.mergeable, merge_state = excluded.merge_state,
@@ -222,9 +237,9 @@ class Store:
                 review_at = excluded.review_at, back_commits = excluded.back_commits,
                 back_reply_from = excluded.back_reply_from, back_reply_at = excluded.back_reply_at,
                 back_reply_url = excluded.back_reply_url,
-                changed_at = CASE WHEN prs.fingerprint IS excluded.fingerprint THEN prs.changed_at
-                                  ELSE excluded.changed_at END,
-                fingerprint = excluded.fingerprint, open = 1, closed_as = NULL,
+                changed_at = CASE WHEN :changed THEN excluded.changed_at ELSE prs.changed_at END,
+                fingerprint = excluded.fingerprint, snapshot = excluded.snapshot, change_log = excluded.change_log,
+                open = 1, closed_as = NULL,
                 updated_at = excluded.updated_at, last_seen = excluded.last_seen
             """,
             {
@@ -243,6 +258,9 @@ class Store:
                 "back_reply_at": back_reply.at if back_reply else None,
                 "back_reply_url": back_reply.url if back_reply else None,
                 "fingerprint": fingerprint,
+                "snapshot": json.dumps(snapshot) if snapshot else None,
+                "change_log": json.dumps(list(change_log)),
+                "changed": int(changed),
                 "now": now,
             },
         )
@@ -373,6 +391,7 @@ class Store:
             pr["reviewers"] = json.loads(pr["reviewers"] or "[]")
             pr["tasks"] = json.loads(pr["tasks"])
             pr["requested_teams"] = json.loads(pr["requested_teams"])
+            pr["change_log"] = json.loads(pr["change_log"])
             pr["checks"] = checks.get(pr["id"], [])
             pr["nudges"] = nudges.get(pr["id"], {})
             pr["snooze"] = {"until": row["snooze_until"]} if row["snoozed"] else None

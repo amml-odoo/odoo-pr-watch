@@ -3,6 +3,17 @@
 Each release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes are the section below. The
 dashboard's update banner links to that release.
 
+## Unreleased
+
+### Added
+
+- The "Updated" label now says what changed since you last looked, from a fixed list: new commits, merge
+  conflict, conflict resolved, changes requested, approved, new comment, threads resolved, or moved here.
+
+### Changed
+
+- Check results and newly requested reviewers no longer mark a pull request as updated.
+
 ## 0.5.0 - 2026-12-21
 
 ### Added

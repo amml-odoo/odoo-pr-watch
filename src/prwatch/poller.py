@@ -14,7 +14,7 @@ from prwatch.config import Config
 from prwatch.github import GitHubError, PullRequestSource, is_rate_limit
 from prwatch.models import GROUP_TITLES, Action, BackToYou, PullRequest, Reply, ReviewerState, Role
 from prwatch.notifier import Notification, NotificationAction, Notifier
-from prwatch.rules import classify, fingerprint
+from prwatch.rules import CHANGE_LOG_SIZE, classify, describe_changes, fingerprint, snapshot
 from prwatch.store import Store
 
 log = logging.getLogger(__name__)
@@ -204,7 +204,9 @@ class Poller:
         old_states = self.store.check_states(pr.id, pr.head_sha)
         finished = [check for check in pr.checks if check.state.final and old_states.get(check.name) != check.state]
         muted = self._muted(run, pr, current)
-        self.store.save_pull_request(pr, action, current, run.stamp)
+        state = snapshot(pr, action)
+        change_log, changed = _change_log(previous, current, state, run.stamp)
+        self.store.save_pull_request(pr, action, current, run.stamp, state, change_log, changed)
 
         if previous is None:
             self.store.add_event(run.stamp, pr.id, "registered", f"Registered {pr.label}: {pr.title}")
@@ -386,6 +388,18 @@ def pull_request_closed(label: str, title: str, url: str, state: str) -> Notific
         icon="emblem-ok-symbolic" if state == "merged" else "dialog-information",
         actions=(NotificationAction("default", "Open", url),),
     )
+
+
+def _change_log(previous: Any, current: str, state: dict[str, Any], now: str) -> tuple[list[dict[str, Any]], bool]:
+    if previous is None:
+        return [], True
+    log = json.loads(previous["change_log"])
+    if previous["fingerprint"] == current:
+        return log, False
+    kinds = describe_changes(json.loads(previous["snapshot"]), state) if previous["snapshot"] else []
+    if previous["snapshot"] and not kinds:
+        return log, False
+    return [*log, {"at": now, "kinds": kinds}][-CHANGE_LOG_SIZE:], True
 
 
 def _pushed_at(pr: PullRequest, previous: Any) -> str:

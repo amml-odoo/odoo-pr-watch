@@ -244,6 +244,10 @@ def test_changed_at_moves_only_when_something_relevant_changes(poller, source, s
     clock.advance(minutes=30)
     source.authored = [make_pr(checks=PASSED)]
     poller.poll()
+    assert store.open_pull_requests()[0]["changed_at"] == to_iso(START)
+    clock.advance(minutes=30)
+    source.authored = [make_pr(checks=PASSED, head_sha="c" * 40)]
+    poller.poll()
     assert store.open_pull_requests()[0]["changed_at"] == to_iso(clock.now)
 
 

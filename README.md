@@ -146,7 +146,11 @@ anyone but you or a bot, newer than your own last comment, review or commit.
 On the dashboard:
 
 - A pull request that is new or changed since you last clicked its row is highlighted, with a "New" or
-  "Updated" label and an "unread" count on its group; clicking anywhere on the row clears it. What you have
+  "Updated" label and an "unread" count on its group; clicking anywhere on the row clears it. Next to
+  "Updated" the dashboard lists what changed since you last looked: New commits, Merge conflict, Conflict
+  resolved, Changes requested, Approved, New comment, Threads resolved, or Moved here when the pull request
+  changed group for another reason. Check results and newly requested reviewers don't mark a pull request
+  as updated, since the row already shows them. What you have
   seen is kept in the browser.
 - **Nudge** appears next to a reviewer who has been pending longer than `stale_review_days`. It opens the
   comment to post, editable, and posts it on the pull request from your account only after you confirm.

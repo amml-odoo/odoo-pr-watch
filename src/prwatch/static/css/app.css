@@ -416,6 +416,17 @@
   color: var(--fgColor-attention);
 }
 
+.pw-fresh-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-fresh-why {
+  color: var(--fgColor-accent);
+  font-weight: 600;
+}
+
 .pw-fresh-count {
   margin-left: 4px;
   font-weight: 400;

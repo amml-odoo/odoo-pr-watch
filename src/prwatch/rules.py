@@ -2,8 +2,9 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
+from typing import Any
 
-from prwatch.models import Action, PullRequest, ReviewerState, Role, Task
+from prwatch.models import Action, CheckState, PullRequest, ReviewerState, Role, Task
 
 COMMIT_TASK = re.compile(r"\[(\d{6,9})\]")
 TAG_PREFIX = re.compile(r"^(?:\[[^\]]*\]\s*)+")
@@ -42,6 +43,72 @@ def extract_tasks(messages: Iterable[str]) -> tuple[Task, ...]:
         for task_id in dict.fromkeys(COMMIT_TASK.findall(headline)):
             commits.setdefault(task_id, []).append(summary)
     return tuple(Task(task_id, tuple(dict.fromkeys(reversed(summaries)))) for task_id, summaries in commits.items())
+
+
+CHANGE_KINDS = (
+    "commits",
+    "check_failed",
+    "checks_passed",
+    "conflict",
+    "conflict_resolved",
+    "changes_requested",
+    "approved",
+    "review_requested",
+    "comment",
+    "threads_resolved",
+    "moved",
+)
+QUIET_KINDS = frozenset({"check_failed", "checks_passed", "review_requested"})
+CHANGE_LOG_SIZE = 10
+
+
+def snapshot(pr: PullRequest, action: Action) -> dict[str, Any]:
+    back_reply = pr.back_to_you.reply if pr.back_to_you else None
+    return {
+        "action": str(action),
+        "head_sha": pr.head_sha,
+        "mergeable": pr.mergeable,
+        "unresolved_threads": pr.unresolved_threads,
+        "reply_at": pr.awaiting_reply.at if pr.awaiting_reply else None,
+        "back_reply_at": back_reply.at if back_reply else None,
+        "checks": {check.name: str(check.state) for check in pr.checks},
+        "failing": sorted(check.name for check in pr.failing_checks),
+        "reviewers": {reviewer.login: str(reviewer.state) for reviewer in pr.reviewers},
+    }
+
+
+def _passed(state: dict[str, Any]) -> bool:
+    checks = state["checks"]
+    return bool(checks) and not state["failing"] and CheckState.PENDING not in checks.values()
+
+
+def describe_changes(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    kinds = set()
+    commits = before["head_sha"] != after["head_sha"]
+    if commits:
+        kinds.add("commits")
+    if set(after["failing"]) - (set() if commits else set(before["failing"])):
+        kinds.add("check_failed")
+    if _passed(after) and (commits or not _passed(before)):
+        kinds.add("checks_passed")
+    if (after["mergeable"] == "CONFLICTING") != (before["mergeable"] == "CONFLICTING"):
+        kinds.add("conflict" if after["mergeable"] == "CONFLICTING" else "conflict_resolved")
+    for login, state in after["reviewers"].items():
+        if state == before["reviewers"].get(login):
+            continue
+        kinds.add(
+            {ReviewerState.APPROVED: "approved", ReviewerState.CHANGES: "changes_requested"}.get(
+                state, "review_requested"
+            )
+        )
+    new_reply = any(after[key] and after[key] != before[key] for key in ("reply_at", "back_reply_at"))
+    if new_reply or after["unresolved_threads"] > before["unresolved_threads"]:
+        kinds.add("comment")
+    if after["unresolved_threads"] < before["unresolved_threads"]:
+        kinds.add("threads_resolved")
+    if not kinds and before["action"] != after["action"]:
+        kinds.add("moved")
+    return [kind for kind in CHANGE_KINDS if kind in kinds and kind not in QUIET_KINDS]
 
 
 def fingerprint(pr: PullRequest, action: Action) -> str:

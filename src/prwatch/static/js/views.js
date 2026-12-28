@@ -18,6 +18,16 @@ const REVIEWER_STYLES = {
 const externalLink = (href, className, content, title = "") =>
   html`<a class="${className}" href="${href}" target="_blank" rel="noopener noreferrer" title="${title}">${content}</a>`;
 
+const CHANGE_LABELS = {
+  commits: "New commits",
+  conflict: "Merge conflict",
+  conflict_resolved: "Conflict resolved",
+  changes_requested: "Changes requested",
+  approved: "Approved",
+  comment: "New comment",
+  threads_resolved: "Threads resolved",
+  moved: "Moved here",
+};
 const REVIEW_GROUP = "to_review";
 const BACK_GROUP = "back";
 const PANEL_GROUPS = new Set([REVIEW_GROUP, BACK_GROUP]);
@@ -87,8 +97,10 @@ export function punBox(pun, hiddenOn) {
 
 export function freshness(pr, seen) {
   if (pr.snooze || !pr.changed_at || !seen) return null;
-  if (!(pr.id in seen)) return "new";
-  return seen[pr.id] === pr.changed_at ? null : "updated";
+  if (!(pr.id in seen)) return { kind: "new", changes: [] };
+  if (seen[pr.id] === pr.changed_at) return null;
+  const kinds = new Set(pr.change_log.filter((entry) => entry.at > seen[pr.id]).flatMap((entry) => entry.kinds));
+  return { kind: "updated", changes: Object.keys(CHANGE_LABELS).filter((kind) => kinds.has(kind)) };
 }
 
 export function isIdle(pr, settings) {
@@ -137,7 +149,9 @@ function freshCount(prs, ui) {
 const rowAttributes = (pr) => html`data-seen-pr="${pr.id}" data-changed="${pr.changed_at ?? ""}"`;
 
 function freshLabel(fresh) {
-  return fresh ? html`<span class="Label Label--accent pw-fresh-label">${fresh === "new" ? "New" : "Updated"}</span>` : "";
+  if (!fresh) return "";
+  const why = fresh.changes.map((kind) => CHANGE_LABELS[kind]).join(" · ");
+  return html`<span class="pw-fresh-label"><span class="Label Label--accent">${fresh.kind === "new" ? "New" : "Updated"}</span>${why ? html`<span class="pw-fresh-why">${why}</span>` : ""}</span>`;
 }
 
 function reviewCard(pr, settings, fresh) {
