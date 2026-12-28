@@ -38,6 +38,28 @@ class NullNotifier:
         log.debug("Notification suppressed: %s", notification.title)
 
 
+OSASCRIPT = ("on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run")
+
+
+def desktop_notifier() -> Notifier:
+    return MacNotifier() if sys.platform == "darwin" else DesktopNotifier()
+
+
+class MacNotifier:
+    def send(self, notification: Notification) -> None:
+        subprocess.run(mac_command(notification, shutil.which("terminal-notifier")), check=False)
+
+
+def mac_command(notification: Notification, terminal_notifier: str | None) -> list[str]:
+    if not terminal_notifier:
+        lines = [arg for line in OSASCRIPT for arg in ("-e", line)]
+        return ["osascript", *lines, notification.title, notification.body]
+    command = [terminal_notifier, "-title", notification.title, "-message", notification.body, "-group", "prwatch"]
+    if notification.actions:
+        command += ["-open", notification.actions[0].url]
+    return command
+
+
 class DesktopNotifier:
     def send(self, notification: Notification) -> None:
         if not shutil.which("notify-send"):

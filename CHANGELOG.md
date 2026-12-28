@@ -10,6 +10,10 @@ dashboard's update banner links to that release.
 - The "Updated" label now says what changed since you last looked, from a fixed list: new commits, merge
   conflict, conflict resolved, changes requested, approved, new comment, threads resolved, or moved here.
 
+- macOS support: `prwatch install` sets up launchd agents for polling and the dashboard, notifications go
+  to Notification Center (clickable with `terminal-notifier`), and **Update now** runs as a launchd job.
+  Logs are in `~/Library/Logs/prwatch/`.
+
 ### Changed
 
 - Check results and newly requested reviewers no longer mark a pull request as updated.

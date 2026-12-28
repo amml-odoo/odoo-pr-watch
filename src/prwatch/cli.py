@@ -7,12 +7,12 @@ import tomllib
 import webbrowser
 from pathlib import Path
 
-from prwatch import __version__, systemd
+from prwatch import __version__, service
 from prwatch.clock import utcnow
 from prwatch.config import CONFIG_PATH, Config
 from prwatch.dashboard import dashboard
 from prwatch.github import GitHubClient, GitHubError
-from prwatch.notifier import DesktopNotifier, NullNotifier
+from prwatch.notifier import NullNotifier, desktop_notifier
 from prwatch.poller import Poller
 from prwatch.puns import DailyPun
 from prwatch.server import App, make_server
@@ -22,7 +22,7 @@ from prwatch.updates import Updater, detect_install
 
 
 def build_poller(config: Config, store: Store, *, silent: bool = False) -> Poller:
-    return Poller(config, store, GitHubClient(), NullNotifier() if silent else DesktopNotifier())
+    return Poller(config, store, GitHubClient(), NullNotifier() if silent else desktop_notifier())
 
 
 def cmd_poll(config: Config, args: argparse.Namespace) -> int:
@@ -52,7 +52,7 @@ def reschedule(previous: Config, current: Config) -> None:
     if previous.active_minutes == current.active_minutes:
         return
     try:
-        systemd.update_timer(current)
+        service.current().update_timer(current)
     except (OSError, subprocess.CalledProcessError) as exc:
         logging.getLogger(__name__).warning("Could not update the poll timer: %s", exc)
 
@@ -76,16 +76,17 @@ def cmd_ui(config: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_install(config: Config, args: argparse.Namespace) -> int:
-    units = systemd.install(config)
-    print(f"Installed {', '.join(units)} in {systemd.UNIT_DIR}")
+    backend = service.current()
+    units = backend.install(config)
+    print(f"Installed {', '.join(units)} in {backend.UNIT_DIR}")
     print(f"Polls every {config.active_minutes} min while checks run, every {config.idle_minutes} min otherwise")
     print(f"Dashboard: http://127.0.0.1:{config.port}/")
     return 0
 
 
 def cmd_uninstall(config: Config, args: argparse.Namespace) -> int:
-    systemd.uninstall()
-    print(f"Removed the systemd units. Data kept in {config.db_path.parent}")
+    service.current().uninstall()
+    print(f"Removed the background services. Data kept in {config.db_path.parent}")
     return 0
 
 
@@ -97,10 +98,11 @@ SERVICE_DONE = {
 
 
 def cmd_service(config: Config, args: argparse.Namespace) -> int:
-    if not systemd.dashboard_installed():
+    backend = service.current()
+    if not backend.dashboard_installed():
         print("The dashboard service is not installed. Run prwatch install first.", file=sys.stderr)
         return 1
-    code = systemd.control_dashboard(args.command)
+    code = backend.control_dashboard(args.command)
     if code == 0:
         print(SERVICE_DONE[args.command].format(port=config.port))
     return code
@@ -131,10 +133,10 @@ def build_parser() -> argparse.ArgumentParser:
     ui.add_argument("--open", action="store_true", help="open the dashboard in the browser")
     ui.set_defaults(handler=cmd_ui)
 
-    commands.add_parser("install", help="install the systemd user timer and dashboard").set_defaults(
+    commands.add_parser("install", help="install the background poller and the dashboard service").set_defaults(
         handler=cmd_install
     )
-    commands.add_parser("uninstall", help="remove the systemd units").set_defaults(handler=cmd_uninstall)
+    commands.add_parser("uninstall", help="remove the background services").set_defaults(handler=cmd_uninstall)
     commands.add_parser("start", help="start the dashboard service").set_defaults(handler=cmd_service)
     commands.add_parser("stop", help="stop the dashboard service; polling continues").set_defaults(handler=cmd_service)
     commands.add_parser("restart", help="restart the dashboard service").set_defaults(handler=cmd_service)

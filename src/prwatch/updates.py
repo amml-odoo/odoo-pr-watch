@@ -12,15 +12,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
-from prwatch import __version__
+from prwatch import __version__, service
 from prwatch.github import GitHubError
 
 log = logging.getLogger(__name__)
 
 PACKAGE = "prwatch"
-UPDATE_UNIT = "prwatch-update.service"
 CHECK_EVERY_SECONDS = 6 * 3600
 LOG_TAIL_LINES = 15
 VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -89,6 +89,7 @@ class Updater:
     locate: Callable[[str], str | None] = locate
     clock: Callable[[], float] = time.monotonic
     current: str = __version__
+    service: ModuleType = field(default_factory=service.current)
     _latest: str | None = field(default=None, init=False)
     _checked_at: float | None = field(default=None, init=False)
     _check_thread: threading.Thread | None = field(default=None, init=False, repr=False)
@@ -124,11 +125,9 @@ class Updater:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             steps = [[*installer, self._target(latest)], [sys.executable, "-m", PACKAGE, "install"]]
             script = f"exec >{shlex.quote(str(self.log_path))} 2>&1; " + " && ".join(map(shlex.join, steps))
-            command = ["systemd-run", "--user", f"--unit={UPDATE_UNIT}", "--collect", "--quiet"]
-            command += [f"--setenv=PATH={os.environ.get('PATH', '')}", "/bin/sh", "-c", script]
-            result = self.run(command)
+            result = self.service.start_update(script, self.run, self.data_dir)
             if result.returncode:
-                raise UpdateError(result.stderr.strip() or "systemd-run could not start the update")
+                raise UpdateError(result.stderr.strip() or "The update could not be started")
             self._started = True
 
     def _check_if_due(self) -> None:
@@ -168,8 +167,7 @@ class Updater:
     def _updating(self) -> bool:
         if not self._started:
             return False
-        state = self.run(["systemctl", "--user", "is-active", UPDATE_UNIT]).stdout.strip()
-        return state in {"active", "activating", "reloading"}
+        return self.service.update_running(self.run)
 
     def _error(self) -> str:
         try:

@@ -3,25 +3,34 @@
 Watches your open GitHub pull requests, the ones assigned to you and the ones waiting on your review, records every check result,
 notifies you on the desktop when a result lands, and serves a local dashboard grouped by what needs doing.
 
-Built on the GitHub CLI (`gh`) for authentication, SQLite for state, `notify-send` for notifications and
-systemd user units for scheduling. The runtime has no Python dependencies.
+Built on the GitHub CLI (`gh`) for authentication and SQLite for state. On Linux it uses systemd user units
+for scheduling and `notify-send` for notifications; on macOS, launchd agents and Notification Center. The
+runtime has no Python dependencies.
 
 ## Getting started
 
 Run the steps in order in a terminal. Every step ends with a check: if a check fails, stop and fix it before
 going on. Only `gh auth login` is interactive; everything else runs unattended and can be re-run safely.
 
-Supported: Linux with a systemd user session (Ubuntu, Debian, Fedora…). macOS and Windows are not supported.
+Supported: Linux with a systemd user session (Ubuntu, Debian, Fedora…) and macOS. Windows is not supported.
 
 ### 1. Prerequisites
 
 ```sh
-python3 --version                      # expect 3.11 or newer
+python3 --version                      # expect 3.11 or newer; macOS: brew install python
 uv --version                           # missing: curl -LsSf https://astral.sh/uv/install.sh | sh
 gh auth status                         # expect "Logged in to github.com"; missing: gh auth login (interactive)
+```
+
+Linux only:
+
+```sh
 systemctl --user is-system-running     # expect "running" or "degraded"
 command -v notify-send                 # optional, for notifications; missing: sudo apt install libnotify-bin
 ```
+
+macOS only, optional: `brew install terminal-notifier` makes a click on a notification open the pull request.
+Without it, notifications still show but clicking them does nothing.
 
 ### 2. Install
 
@@ -32,15 +41,17 @@ prwatch --version                      # expect "prwatch 0.3.0" or newer
 
 ### 3. Start
 
-Run this from a shell where `gh` works: the units keep that shell's `PATH`.
+Run this from a shell where `gh` works: the background services keep that shell's `PATH`.
 
 ```sh
-prwatch install                        # timer every 5 min + dashboard service
+prwatch install                        # poll every 5 min + dashboard service
 prwatch poll                           # first poll registers pull requests without notifying
 prwatch status                         # expect your open pull requests grouped by action
-systemctl --user is-active prwatch-ui.service prwatch-poll.timer   # expect "active" twice
 curl -s http://127.0.0.1:8765/api/state | head -c 80; echo         # expect JSON starting with {"groups"
 ```
+
+To check the background services: on Linux, `systemctl --user is-active prwatch-ui.service prwatch-poll.timer`
+prints "active" twice. On macOS, `launchctl list | grep prwatch` lists `prwatch.ui` and `prwatch.poll`.
 
 Then open <http://127.0.0.1:8765/>.
 
@@ -56,13 +67,16 @@ Then open <http://127.0.0.1:8765/>.
 
 ### Troubleshooting
 
+Logs are in the journal on Linux (`journalctl --user -u prwatch-ui.service`, `-u prwatch-poll.service`) and in
+`~/Library/Logs/prwatch/ui.log` and `poll.log` on macOS.
+
 | Symptom | Look at | Usual fix |
 |---|---|---|
-| Dashboard does not load | `journalctl --user -u prwatch-ui.service -n 50` | `prwatch restart`; port taken: set `port = 8766`, then `prwatch install` |
-| Board never updates | `journalctl --user -u prwatch-poll.service -n 50` | `gh auth status`; then `prwatch install` from a shell where `gh` works |
+| Dashboard does not load | the dashboard log | `prwatch restart`; port taken: set `port = 8766`, then `prwatch install` |
+| Board never updates | the poll log | `gh auth status`; then `prwatch install` from a shell where `gh` works |
 | "Last poll failed" on the dashboard | the message next to "Poll now" | usually `gh` authentication or network |
-| No desktop notifications | `command -v notify-send` | `sudo apt install libnotify-bin` |
-| "prwatch can't poll GitHub" notification | the error in the notification, or `journalctl --user -u prwatch-poll.service -n 50` | `gh auth status`; on a rate limit prwatch retries on its own |
+| No desktop notifications | Linux: `command -v notify-send`; macOS: System Settings → Notifications | Linux: `sudo apt install libnotify-bin`; macOS: allow notifications for Script Editor, or for terminal-notifier if installed |
+| "prwatch can't poll GitHub" notification | the error in the notification, or the poll log | `gh auth status`; on a rate limit prwatch retries on its own |
 | Update banner shows "The last update failed" | the log in the banner, also in `~/.local/share/prwatch/update.log` | run the command shown in the banner in a terminal |
 | `Unknown keys in …config.toml` | `prwatch config` | fix the key name; the valid keys are listed under Configuration |
 
@@ -73,7 +87,7 @@ Then open <http://127.0.0.1:8765/>.
 | `prwatch poll [--auto] [--silent]` | Fetch pull requests, record checks, notify on changes. `--auto` skips when nothing is running and the idle interval is not over. |
 | `prwatch status` | Print the board in the terminal. |
 | `prwatch ui [--open] [--port N]` | Serve the dashboard. |
-| `prwatch install` / `uninstall` | Add or remove the systemd user units. Re-run `install` after changing the config. |
+| `prwatch install` / `uninstall` | Add or remove the background services (systemd user units on Linux, launchd agents on macOS). Re-run `install` after changing the config. |
 | `prwatch start` / `stop` / `restart` | Start, stop or restart the dashboard service. Polling and notifications keep running while it is stopped, and it starts again at login. |
 | `prwatch config` | Show the effective configuration. |
 
@@ -179,11 +193,13 @@ src/prwatch/
   github.py      GitHub GraphQL client and response parsing
   store.py       SQLite persistence with versioned migrations
   poller.py      fetch → diff → store → notify
-  notifier.py    desktop notifications with action buttons
+  notifier.py    desktop notifications: notify-send on Linux, osascript or terminal-notifier on macOS
   dashboard.py   view model served to the UI
   server.py      local HTTP server and JSON API
   cli.py         command line entry point
+  service.py     picks systemd.py on Linux or launchd.py on macOS
   systemd.py     user unit rendering and installation
+  launchd.py     launch agent rendering and installation
   static/        dashboard: Primer CSS 21.5.1, Octicons, vanilla ES modules
 tests/           pytest suite with fakes for GitHub and notifications
 ```
@@ -193,7 +209,7 @@ tests/           pytest suite with fakes for GitHub and notifications
 | Method | Path | Body |
 |---|---|---|
 | GET | `/api/state` | Includes `"polling": true` while a dashboard poll runs, `version` with the newest release when one is out, `backoff_until` while GitHub is limiting requests, and `pun` (null when turned off) |
-| POST | `/api/update` | Installs the newest release in a `prwatch-update` systemd unit, then runs `prwatch install`, which restarts the dashboard; 409 when no update can be installed from here |
+| POST | `/api/update` | Installs the newest release in a `prwatch-update` systemd unit (a `prwatch.update` launchd job on macOS), then runs `prwatch install`, which restarts the dashboard; 409 when no update can be installed from here |
 | POST | `/api/poll` | Starts a poll in the background and returns `{"polling": true}` at once; a second call while it runs starts nothing |
 | PUT | `/api/prs/{id}/snooze` | `{"days": 1..90}` or `{"days": null}` for "until something changes" |
 | POST | `/api/prs/{id}/nudge` | `{"login": "alice", "body": "@alice …"}`; posts a GitHub comment |

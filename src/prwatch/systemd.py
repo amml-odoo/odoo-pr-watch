@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from prwatch.config import Config
@@ -9,6 +10,9 @@ UNIT_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / 
 POLL_SERVICE = "prwatch-poll.service"
 POLL_TIMER = "prwatch-poll.timer"
 UI_SERVICE = "prwatch-ui.service"
+UPDATE_UNIT = "prwatch-update.service"
+
+Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 
 def render_units(config: Config, python: str = sys.executable, path_env: str | None = None) -> dict[str, str]:
@@ -86,3 +90,14 @@ def uninstall() -> None:
     for name in (POLL_SERVICE, POLL_TIMER, UI_SERVICE):
         (UNIT_DIR / name).unlink(missing_ok=True)
     _systemctl("daemon-reload")
+
+
+def start_update(script: str, run: Runner, data_dir: Path) -> subprocess.CompletedProcess[str]:
+    command = ["systemd-run", "--user", f"--unit={UPDATE_UNIT}", "--collect", "--quiet"]
+    command += [f"--setenv=PATH={os.environ.get('PATH', '')}", "/bin/sh", "-c", script]
+    return run(command)
+
+
+def update_running(run: Runner) -> bool:
+    state = run(["systemctl", "--user", "is-active", UPDATE_UNIT]).stdout.strip()
+    return state in {"active", "activating", "reloading"}

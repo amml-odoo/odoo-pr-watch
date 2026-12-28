@@ -1,7 +1,7 @@
 # prwatch
 
-Local Linux tool that polls the user's GitHub pull requests through `gh`, stores them in SQLite, sends desktop
-notifications and serves a dashboard on http://127.0.0.1:8765 that groups pull requests by the action they need.
+Local Linux and macOS tool that polls the user's GitHub pull requests through `gh`, stores them in SQLite,
+sends desktop notifications and serves a dashboard on http://127.0.0.1:8765 that groups pull requests by the action they need.
 Python 3.11+ standard library only at runtime. README.md is the user-facing documentation; keep it in step with
 behaviour changes.
 
@@ -19,7 +19,9 @@ behaviour changes.
 | `src/prwatch/config.py` | `~/.config/prwatch/config.toml`, field metadata for the Settings dialog |
 | `src/prwatch/updates.py` | Tag check and one-click update for git installs |
 | `src/prwatch/puns.py` | Daily coding pun from JokeAPI with a built-in fallback |
-| `src/prwatch/systemd.py`, `cli.py`, `terminal.py`, `notifier.py` | Units, commands, `prwatch status`, notify-send |
+| `src/prwatch/service.py` | Picks `systemd.py` (Linux) or `launchd.py` (macOS); both expose the same functions |
+| `src/prwatch/systemd.py`, `launchd.py` | Background services, start/stop, the one-click update job |
+| `src/prwatch/cli.py`, `terminal.py`, `notifier.py` | Commands, `prwatch status`, notifications (notify-send, osascript, terminal-notifier) |
 | `src/prwatch/static/` | Dashboard: `index.html`, `css/app.css`, ES modules in `js/`, vendored Primer CSS and Octicons |
 | `tests/` | pytest; `factories.py` holds fake GitHub nodes, `FakeSource`, `RecordingNotifier` and a fixed `Clock` |
 | `scripts/release.sh` | Version bump, tag and GitHub Release from the `## Unreleased` changelog section |
@@ -40,6 +42,8 @@ uv run pytest -q
 
 ## Rules
 
+- Keep platform code in `systemd.py`, `launchd.py` and `notifier.py`; everything else must run unchanged on
+  Linux and macOS. The macOS code is only tested with fakes here, so say so when it changes.
 - Verify with fakes: the tests, a copy of the database, and headless Chrome screenshots of a scratch dashboard.
   Do not send test requests to GitHub. When one real call is truly needed, make a single small one and say why.
 - Never write code comments; explain reasoning in the reply.

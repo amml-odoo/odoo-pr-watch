@@ -4,7 +4,8 @@ import threading
 import pytest
 
 from prwatch.github import GitHubError
-from prwatch.updates import UPDATE_UNIT, Install, UpdateError, Updater, detect_install, newest, parse_version
+from prwatch.systemd import UPDATE_UNIT
+from prwatch.updates import Install, UpdateError, Updater, detect_install, newest, parse_version
 
 REPO_URL = "https://github.com/amml-odoo/odoo-pr-watch"
 
