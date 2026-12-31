@@ -12,7 +12,7 @@ from typing import Any
 from prwatch.clock import from_iso, to_iso, utcnow
 from prwatch.config import Config
 from prwatch.github import GitHubError, PullRequestSource, is_rate_limit
-from prwatch.models import GROUP_TITLES, Action, BackToYou, PullRequest, Reply, ReviewerState, Role
+from prwatch.models import GROUP_TITLES, Action, BackToYou, Check, PullRequest, Reply, ReviewerState, Role
 from prwatch.notifier import Notification, NotificationAction, Notifier
 from prwatch.rules import CHANGE_LOG_SIZE, classify, describe_changes, fingerprint, snapshot
 from prwatch.store import Store
@@ -195,10 +195,8 @@ class Poller:
 
     def _process(self, run: _Run, pr: PullRequest, previous: Any) -> None:
         pr = replace(pr, head_at=_pushed_at(pr, previous))
-        ignored = self.store.ignored_checks(pr.id, pr.head_sha)
-        if ignored:
-            checks = tuple(replace(check, ignored=check.name in ignored) for check in pr.checks)
-            pr = replace(pr, checks=checks)
+        self._drop_stale_marker(pr)
+        pr = replace(pr, checks=_with_ignores(pr, self.store.ignored_checks(pr.id, pr.head_sha)))
         action = classify(pr)
         current = fingerprint(pr, action)
         old_states = self.store.check_states(pr.id, pr.head_sha)
@@ -259,6 +257,23 @@ class Poller:
             self.store.record_nudge(pr_id, login, stamp, url)
             self.store.add_event(stamp, pr_id, "nudge", f"Nudged {login} on {row['repo']}#{row['number']}")
         return url
+
+    def share_ignores(self, pr_id: str, name: str, ignored: bool) -> None:
+        found = self.store.shared_ignores(pr_id)
+        if found is None or found[0]["role"] != Role.AUTHOR:
+            return
+        row, names = found
+        names = names | {name} if ignored else names - {name}
+        self.source.set_ignore_marker(row["repo"], row["number"], row["head_sha"], sorted(names))
+
+    def _drop_stale_marker(self, pr: PullRequest) -> None:
+        marker = pr.ignore_marker
+        if pr.role is not Role.AUTHOR or marker is None or marker.sha == pr.head_sha:
+            return
+        try:
+            self.source.set_ignore_marker(pr.repo, pr.number, pr.head_sha, ())
+        except GitHubError as exc:
+            log.warning("Could not remove the ignored-checks note from %s: %s", pr.label, exc)
 
     def _muted(self, run: _Run, pr: PullRequest, current_fingerprint: str) -> bool:
         snooze = self.store.snooze_for(pr.id)
@@ -400,6 +415,21 @@ def _change_log(previous: Any, current: str, state: dict[str, Any], now: str) ->
     if previous["snapshot"] and not kinds:
         return log, False
     return [*log, {"at": now, "kinds": kinds}][-CHANGE_LOG_SIZE:], True
+
+
+def _with_ignores(pr: PullRequest, local: set[str]) -> tuple[Check, ...]:
+    marker = pr.ignore_marker
+    shared = set(marker.checks) if marker and marker.sha == pr.head_sha else set()
+    if not local and not shared:
+        return pr.checks
+    return tuple(
+        replace(
+            check,
+            ignored=check.name in local or (check.state.failed and check.name in shared),
+            by_author=check.state.failed and check.name in shared,
+        )
+        for check in pr.checks
+    )
 
 
 def _pushed_at(pr: PullRequest, previous: Any) -> str:

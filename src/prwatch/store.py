@@ -86,6 +86,15 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE prs ADD COLUMN snapshot TEXT;
     ALTER TABLE prs ADD COLUMN change_log TEXT NOT NULL DEFAULT '[]'
     """,
+    """
+    ALTER TABLE checks ADD COLUMN by_author INTEGER NOT NULL DEFAULT 0
+    """,
+    """
+    ALTER TABLE prs ADD COLUMN my_threads TEXT
+    """,
+    """
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)
+    """,
 )
 
 DASHBOARD_COLUMNS = (
@@ -118,14 +127,26 @@ DASHBOARD_COLUMNS = (
     "deletions",
     "changed_files",
     "review_sha",
+    "review_at",
     "back_commits",
     "back_reply_from",
     "back_reply_at",
     "back_reply_url",
+    "my_threads",
 )
 
 
-NESTED_FIELDS = ("checks", "reviewers", "tasks", "requested_teams", "awaiting_reply", "my_review", "back_to_you")
+NESTED_FIELDS = (
+    "checks",
+    "reviewers",
+    "tasks",
+    "requested_teams",
+    "awaiting_reply",
+    "my_review",
+    "back_to_you",
+    "ignore_marker",
+    "my_threads",
+)
 
 
 class Store:
@@ -180,6 +201,16 @@ class Store:
         rows = self.con.execute("SELECT name FROM checks WHERE pr_id = ? AND sha = ? AND ignored = 1", (pr_id, sha))
         return {row["name"] for row in rows}
 
+    def shared_ignores(self, pr_id: str) -> tuple[Any, set[str]] | None:
+        row = self.open_pull_request(pr_id)
+        if row is None:
+            return None
+        rows = self.con.execute(
+            "SELECT name FROM checks WHERE pr_id = ? AND sha = ? AND (ignored = 1 OR by_author = 1)",
+            (pr_id, row["head_sha"]),
+        )
+        return row, {item["name"] for item in rows}
+
     def set_check_ignored(self, pr_id: str, name: str, ignored: bool) -> bool:
         failed = tuple(state.value for state in CheckState if state.failed)
         cursor = self.con.execute(
@@ -212,14 +243,14 @@ class Store:
                 review_decision, reviewers, head_sha, head_at, base_ref, head_ref, action, tasks, unresolved_threads,
                 unresolved_url, requested_me_at, requested_teams, reply_from, reply_at, reply_url, behind_by,
                 additions, deletions, changed_files, review_sha, review_at, back_commits, back_reply_from,
-                back_reply_at, back_reply_url,
+                back_reply_at, back_reply_url, my_threads,
                 fingerprint, changed_at, snapshot, change_log, open, closed_as, created_at, updated_at, first_seen,
                 last_seen)
             VALUES (:id, :role, :repo, :number, :title, :url, :author, :is_draft, :mergeable, :merge_state,
                 :review_decision, :reviewers, :head_sha, :head_at, :base_ref, :head_ref, :action, :tasks,
                 :unresolved_threads, :unresolved_url, :requested_me_at, :requested_teams, :reply_from, :reply_at,
                 :reply_url, :behind_by, :additions, :deletions, :changed_files, :review_sha, :review_at,
-                :back_commits, :back_reply_from, :back_reply_at, :back_reply_url,
+                :back_commits, :back_reply_from, :back_reply_at, :back_reply_url, :my_threads,
                 :fingerprint, :now, :snapshot, :change_log, 1, NULL, :created_at, :updated_at, :now, :now)
             ON CONFLICT (id) DO UPDATE SET
                 role = excluded.role, title = excluded.title, author = excluded.author,
@@ -236,7 +267,7 @@ class Store:
                 changed_files = excluded.changed_files, review_sha = excluded.review_sha,
                 review_at = excluded.review_at, back_commits = excluded.back_commits,
                 back_reply_from = excluded.back_reply_from, back_reply_at = excluded.back_reply_at,
-                back_reply_url = excluded.back_reply_url,
+                back_reply_url = excluded.back_reply_url, my_threads = excluded.my_threads,
                 changed_at = CASE WHEN :changed THEN excluded.changed_at ELSE prs.changed_at END,
                 fingerprint = excluded.fingerprint, snapshot = excluded.snapshot, change_log = excluded.change_log,
                 open = 1, closed_as = NULL,
@@ -257,6 +288,7 @@ class Store:
                 "back_reply_from": back_reply.login if back_reply else None,
                 "back_reply_at": back_reply.at if back_reply else None,
                 "back_reply_url": back_reply.url if back_reply else None,
+                "my_threads": json.dumps(asdict(pr.my_threads)) if pr.my_threads else None,
                 "fingerprint": fingerprint,
                 "snapshot": json.dumps(snapshot) if snapshot else None,
                 "change_log": json.dumps(list(change_log)),
@@ -267,12 +299,21 @@ class Store:
         for check in pr.checks:
             self.con.execute(
                 """
-                INSERT INTO checks (pr_id, sha, name, state, url, finished_at) VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO checks (pr_id, sha, name, state, url, finished_at, by_author) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (pr_id, sha, name) DO UPDATE SET state = excluded.state, url = excluded.url,
+                    by_author = excluded.by_author,
                     finished_at = CASE WHEN excluded.state != checks.state THEN excluded.finished_at
                                        ELSE checks.finished_at END
                 """,
-                (pr.id, pr.head_sha, check.name, check.state, check.url, now if check.state.final else None),
+                (
+                    pr.id,
+                    pr.head_sha,
+                    check.name,
+                    check.state,
+                    check.url,
+                    now if check.state.final else None,
+                    int(check.by_author),
+                ),
             )
         self.con.execute("DELETE FROM checks WHERE pr_id = ? AND sha != ?", (pr.id, pr.head_sha))
 
@@ -289,6 +330,16 @@ class Store:
         self.con.execute(
             "INSERT INTO polls (ts, ok, error, pr_count) VALUES (?, ?, ?, ?)", (now, int(ok), error, pr_count)
         )
+
+    def meta(self, key: str) -> str | None:
+        row = self.con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+    def has_polled(self) -> bool:
+        return self.con.execute("SELECT 1 FROM polls LIMIT 1").fetchone() is not None
 
     def last_poll(self) -> dict[str, Any] | None:
         row = self.con.execute("SELECT ts, ok, error, pr_count FROM polls ORDER BY id DESC LIMIT 1").fetchone()
@@ -377,11 +428,14 @@ class Store:
         checks: dict[str, list[dict[str, Any]]] = {}
         for row in self.con.execute(
             """
-            SELECT c.pr_id, c.name, c.state, c.url, c.finished_at, c.ignored FROM checks c
+            SELECT c.pr_id, c.name, c.state, c.url, c.finished_at, c.ignored, c.by_author FROM checks c
             JOIN prs p ON p.id = c.pr_id AND p.head_sha = c.sha WHERE p.open = 1 ORDER BY c.name
             """
         ):
-            check = {key: row[key] for key in ("name", "state", "url")} | {"ignored": bool(row["ignored"])}
+            check = {key: row[key] for key in ("name", "state", "url")} | {
+                "ignored": bool(row["ignored"]),
+                "by_author": bool(row["by_author"]),
+            }
             checks.setdefault(row["pr_id"], []).append(check)
         nudges = self.nudges()
         prs = []
@@ -392,6 +446,7 @@ class Store:
             pr["tasks"] = json.loads(pr["tasks"])
             pr["requested_teams"] = json.loads(pr["requested_teams"])
             pr["change_log"] = json.loads(pr["change_log"])
+            pr["my_threads"] = json.loads(pr["my_threads"]) if pr["my_threads"] else None
             pr["checks"] = checks.get(pr["id"], [])
             pr["nudges"] = nudges.get(pr["id"], {})
             pr["snooze"] = {"until": row["snooze_until"]} if row["snoozed"] else None

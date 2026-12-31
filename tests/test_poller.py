@@ -6,7 +6,7 @@ from factories import START, FakeSource, check, make_pr
 
 from prwatch.clock import to_iso
 from prwatch.github import GitHubError
-from prwatch.models import BackToYou, CheckState, MyReview, Reply, Reviewer, ReviewerState, Role
+from prwatch.models import BackToYou, CheckState, MyReview, MyThreads, Reply, Reviewer, ReviewerState, Role
 from prwatch.poller import NudgeError, Poller
 
 RUNNING = (check("ci/runbot", CheckState.PENDING), check("ci/security", CheckState.SUCCESS))
@@ -365,3 +365,10 @@ def test_failure_notifies_at_once_and_passes_wait_for_the_whole_run(poller, sour
     ]
     poller.poll()
     assert notifier.titles()[-1] == "✅ acme/shop#1: all checks passed"
+
+
+def test_your_thread_summary_reaches_the_dashboard(poller, source, store):
+    source.reviewed = [reviewed_pr(my_threads=MyThreads(4, 3, 1, "https://t/1"))]
+    poller.poll()
+    [pr] = [row for row in store.open_pull_requests() if row["id"] == "PR_9"]
+    assert pr["my_threads"] == {"total": 4, "resolved": 3, "answered": 1, "open_url": "https://t/1"}

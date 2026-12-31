@@ -23,6 +23,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/prwatch"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"CHANGELOG.md" = "prwatch/CHANGELOG.md"
+
 [tool.ruff]
 line-length = 120
 target-version = "py311"

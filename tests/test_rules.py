@@ -71,3 +71,8 @@ def test_fingerprint_tracks_decision_relevant_changes():
 def test_reviewed_pull_requests_come_back_only_when_something_changed():
     assert classify(make_pr(role=Role.REVIEWED)) is Action.REVIEWED
     assert classify(make_pr(role=Role.REVIEWED, back_to_you=BackToYou(True))) is Action.BACK
+
+
+def test_reviewed_pull_requests_with_your_requested_changes_wait_for_the_author():
+    assert classify(make_pr(role=Role.REVIEWED, requested_changes=True)) is Action.SENT_CHANGES
+    assert classify(make_pr(role=Role.REVIEWED, requested_changes=True, back_to_you=BackToYou(True))) is Action.BACK

@@ -14,7 +14,9 @@ def classify(pr: PullRequest) -> Action:
     if pr.role is Role.REVIEWER:
         return Action.TO_REVIEW
     if pr.role is Role.REVIEWED:
-        return Action.BACK if pr.back_to_you else Action.REVIEWED
+        if pr.back_to_you:
+            return Action.BACK
+        return Action.SENT_CHANGES if pr.requested_changes else Action.REVIEWED
     if pr.mergeable == "CONFLICTING":
         return Action.CONFLICT
     if pr.failing_checks:

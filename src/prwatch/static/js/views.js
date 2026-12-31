@@ -1,4 +1,4 @@
-import { html } from "./html.js";
+import { escape, html, raw } from "./html.js";
 import { icon } from "./icons.js";
 import { leaveOf } from "./leave.js";
 import { daysSince, formatDateTime, formatTime, relativeTime } from "./time.js";
@@ -30,12 +30,23 @@ const CHANGE_LABELS = {
 };
 const REVIEW_GROUP = "to_review";
 const BACK_GROUP = "back";
-const PANEL_GROUPS = new Set([REVIEW_GROUP, BACK_GROUP]);
-const READINESS_ORDER = { ready: 0, running: 1, failing: 2 };
-const WAIT_TEXT = {
-  running: "Checks still running, review when they pass",
-  failing: "Checks failing, wait for the author's fix",
-};
+const SENT_GROUP = "sent_changes";
+const PANEL_GROUPS = new Set([REVIEW_GROUP, BACK_GROUP, SENT_GROUP]);
+const REVIEW_SECTIONS = [
+  ["ready", "Ready to review"],
+  ["running", "Checks running"],
+  ["failing", "Checks failing"],
+  [SENT_GROUP, "Changes requested"],
+  [BACK_GROUP, "Back to you"],
+];
+const oldestFirst = (key) => (a, b) => (a[key] ?? "").localeCompare(b[key] ?? "");
+const QUICK_LINES = 50;
+const QUICK_FILES = 3;
+
+export const isQuick = (pr) =>
+  pr.additions !== null && pr.additions !== undefined && pr.additions + pr.deletions < QUICK_LINES && pr.changed_files <= QUICK_FILES;
+
+const quickFirst = (order) => (a, b) => (order === "quick" ? Number(isQuick(b)) - Number(isQuick(a)) : 0);
 
 export function visibleGroups(state) {
   const visible = state.prs.filter((pr) => !pr.snooze);
@@ -107,11 +118,59 @@ export function isIdle(pr, settings) {
   return pr.role === "author" && daysSince(pr.updated_at) >= settings.stale_pr_days;
 }
 
+const ownGroups = (state) => visibleGroups(state).filter((group) => !PANEL_GROUPS.has(group.key));
+
 export function board(state, ui) {
-  const groups = visibleGroups(state).filter((group) => !PANEL_GROUPS.has(group.key));
+  const groups = ownGroups(state);
   const snoozed = state.prs.filter((pr) => pr.snooze);
   if (!groups.length && !snoozed.length) return blankslate(state);
-  return html`${groups.map((group) => groupBox(group, state.settings, ui))}${snoozed.length ? snoozedBox(snoozed, state.settings, ui) : ""}`;
+  return html`${groups.length ? ownParent(groups, ui, groups.map((group) => groupBox(group, state.settings, ui))) : ""}
+    ${snoozed.length ? snoozedBox(snoozed, state.settings, ui) : ""}`;
+}
+
+function ownParent(groups, ui, body) {
+  return parentSection("own", "Own pull requests", groups.flatMap((group) => group.prs), ui, body);
+}
+
+const LAYOUT_CHOICES = [
+  ["author", "git-pull-request", "Author view", "Your pull requests in the main area"],
+  ["reviewer", "eye", "Reviewer view", "Review requests in the main area"],
+];
+
+export function layoutSwitch(current) {
+  return html`${LAYOUT_CHOICES.map(
+    ([value, glyph, label, hint]) => html`<button type="button" class="pw-segment" data-layout="${value}"
+      aria-pressed="${value === current}" title="${hint}">${icon(glyph)}<span>${label}</span></button>`,
+  )}`;
+}
+
+const inlineMarkdown = (text) =>
+  raw(
+    escape(text)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>"),
+  );
+
+export function changelogPanel(releases) {
+  if (!releases?.length) return "";
+  const range = releases.length > 1 ? `${releases.at(-1).version} to ${releases[0].version}` : releases[0].version;
+  return html`<section class="Box pw-changelog-box" aria-label="What's new">
+    <div class="Box-header pw-changelog-head">
+      <h2 class="Box-title">${icon("gift")} What's new in PR Watch ${range}</h2>
+      <button type="button" class="btn btn-sm" data-action="dismiss-changelog">Dismiss</button>
+    </div>
+    <div class="Box-body pw-changelog-body">
+      ${releases.map(
+        (release) => html`<div class="pw-release">
+          <h3 class="pw-release-title">${release.version}${release.date ? html` <span class="pw-release-date">${release.date}</span>` : ""}</h3>
+          ${release.groups.map(
+            (group) => html`<h4 class="pw-release-group">${group.title}</h4>
+              <ul>${group.items.map((item) => html`<li>${inlineMarkdown(item)}</li>`)}</ul>`,
+          )}
+        </div>`,
+      )}
+    </div>
+  </section>`;
 }
 
 export function readiness(pr) {
@@ -120,25 +179,120 @@ export function readiness(pr) {
   return "ready";
 }
 
-export function reviewQueue(state, ui) {
-  if (!state.settings.review_queue) return "";
+export function reviewSections(state) {
   const panelPrs = (key) => state.prs.filter((pr) => pr.action === key && !pr.snooze);
-  const requested = panelPrs(REVIEW_GROUP).sort((a, b) => READINESS_ORDER[readiness(a)] - READINESS_ORDER[readiness(b)]);
-  const back = panelPrs(BACK_GROUP);
-  return html`${panelBox(state, ui, REVIEW_GROUP, "eye", requested, html`${icon("check")} Nothing to review`)}
-    ${back.length ? panelBox(state, ui, BACK_GROUP, "git-compare", back) : ""}`;
+  const quick = quickFirst(state.settings.review_order);
+  const requested = panelPrs(REVIEW_GROUP).sort((a, b) => quick(a, b) || oldestFirst("requested_me_at")(a, b));
+  const byKey = {
+    [SENT_GROUP]: panelPrs(SENT_GROUP).sort(oldestFirst("review_at")),
+    [BACK_GROUP]: panelPrs(BACK_GROUP),
+  };
+  return REVIEW_SECTIONS.map(([key, title]) => ({
+    key,
+    title,
+    prs: byKey[key] ?? requested.filter((pr) => readiness(pr) === key),
+  })).filter((section) => section.prs.length);
 }
 
-function panelBox(state, ui, key, glyph, prs, empty = "") {
-  const group = state.groups.find((candidate) => candidate.key === key);
-  return html`<section class="Box pw-group pw-group--${key}">
-    <div class="Box-header">
-      <h2 class="Box-title">${icon(glyph)} ${group.title} <span class="Counter">${prs.length}</span>${freshCount(prs, ui)}</h2>
+function parentSection(key, title, prs, ui, body) {
+  return html`<details class="pw-parent" data-collapse="${key}" ${(ui.open[key] ?? true) ? "open" : ""}>
+    <summary class="pw-parent-head">
+      ${icon("chevron-down", "pw-chevron")}<h2 class="pw-parent-title">${title}</h2><span class="Counter">${prs.length}</span>
+    </summary>
+    <div class="pw-parent-body">${body}</div>
+  </details>`;
+}
+
+const sectionBox = (section, ui) => ({
+  key: `review-${section.key}`,
+  title: section.title,
+  count: section.prs.length,
+  className: `pw-group pw-group--review-${section.key}`,
+  open: ui.open[`review-${section.key}`] ?? true,
+  extra: freshCount(section.prs, ui),
+});
+
+const groupBoxSpec = (group, ui) => ({
+  key: group.key,
+  title: group.title,
+  count: group.prs.length,
+  className: `pw-group pw-group--${group.key}`,
+  open: ui.open[group.key] ?? true,
+  extra: freshCount(group.prs, ui),
+});
+
+const nothing = (text) => html`<div class="Box"><div class="Box-row pw-empty">${icon("check")} ${text}</div></div>`;
+
+function reviewParent(state, ui, renderSection) {
+  const sections = reviewSections(state);
+  const prs = sections.flatMap((section) => section.prs);
+  const body = sections.length ? sections.map((section) => collapsibleBox(sectionBox(section, ui), renderSection(section))) : nothing("Nothing to review");
+  return parentSection("reviews", "Review requested from you", prs, ui, body);
+}
+
+export function reviewQueue(state, ui) {
+  if (!state.settings.review_queue) return "";
+  return reviewParent(state, ui, (section) => section.prs.map((pr) => reviewCard(pr, state.settings, freshness(pr, ui.seen))));
+}
+
+const WHEN_HEADINGS = { [BACK_GROUP]: "What's new", [SENT_GROUP]: "You asked" };
+
+export function reviewerBoard(state, ui) {
+  return reviewParent(
+    state,
+    ui,
+    (section) => html`<div class="Box-row pw-review-row pw-row--head" aria-hidden="true">
+        <span>Pull request</span><span>Author</span><span>${WHEN_HEADINGS[section.key] ?? "Waiting"}</span><span>Size</span><span>Checks</span><span></span>
+      </div>
+      ${section.prs.map((pr) => reviewRow(pr, state.settings, freshness(pr, ui.seen)))}`,
+  );
+}
+
+function reviewRow(pr, settings, fresh) {
+  const back = pr.action === BACK_GROUP;
+  return html`<div class="Box-row pw-review-row ${fresh ? "pw-fresh" : ""}" ${rowAttributes(pr)}>
+    <div class="pw-pr">
+      ${externalLink(pr.url, "Link--primary pw-review-title", pr.title, pr.title)}
+      <div class="pw-meta">
+        ${freshLabel(fresh)}<span>${pr.repo}#${pr.number}</span>${teamLabel(pr)}${pr.tasks.map((task) => taskLink(task))}
+        ${!back && pr.since_review_url
+          ? externalLink(pr.since_review_url, "pw-since", html`${icon("git-compare")} Changes since your review`)
+          : ""}
+        ${threadStatus(pr)}
+      </div>
     </div>
-    ${prs.length
-      ? prs.map((pr) => reviewCard(pr, state.settings, freshness(pr, ui.seen)))
-      : html`<div class="Box-row pw-empty">${empty}</div>`}
-  </section>`;
+    <div class="pw-requester">${icon("person")} ${pr.author}</div>
+    <div class="pw-meta">${back ? backNews(pr) : waitingSince(pr, settings)}</div>
+    <div>${sizeLabel(pr)}</div>
+    ${checksCell(pr)} ${snoozeMenu(pr)}
+  </div>`;
+}
+
+export function ownColumn(state, ui) {
+  const groups = ownGroups(state);
+  const snoozed = state.prs.filter((pr) => pr.snooze);
+  const boxes = groups.map((group) => collapsibleBox(groupBoxSpec(group, ui), group.prs.map((pr) => compactRow(pr, state.settings, freshness(pr, ui.seen)))));
+  return html`${ownParent(groups, ui, groups.length ? boxes : nothing("No open pull requests"))}
+    ${snoozed.length ? snoozedBox(snoozed, state.settings, ui) : ""}`;
+}
+
+function compactRow(pr, settings, fresh) {
+  return html`<div class="Box-row pw-compact ${rowState(pr, settings, fresh)}" ${rowAttributes(pr)}>
+    <div class="pw-pr">
+      ${externalLink(pr.url, "Link--primary pw-review-title", pr.title, pr.title)}
+      <div class="pw-meta">${freshLabel(fresh)}<span>${pr.repo.split("/").pop()}#${pr.number}</span>${checksSummary(pr)}</div>
+    </div>
+    ${snoozeMenu(pr)}
+  </div>`;
+}
+
+function checksSummary(pr) {
+  const failing = pr.checks.filter(isFailing);
+  if (failing.length) {
+    return html`<span class="pw-sum pw-sum--failing" title="Failing: ${failing.map((check) => check.name).join(", ")}">${icon("x")} ${failing.length} failing</span>`;
+  }
+  if (pr.checks.some((check) => check.state === "pending")) return html`<span class="pw-sum pw-sum--running">${icon("dot-fill")} Running</span>`;
+  return pr.checks.length ? html`<span class="pw-sum pw-sum--passed">${icon("check")} Passed</span>` : "";
 }
 
 function freshCount(prs, ui) {
@@ -156,7 +310,6 @@ function freshLabel(fresh) {
 
 function reviewCard(pr, settings, fresh) {
   const back = pr.action === BACK_GROUP;
-  const wait = back ? null : WAIT_TEXT[readiness(pr)];
   return html`<div class="Box-row pw-review ${fresh ? "pw-fresh" : ""}" ${rowAttributes(pr)}>
     <div class="pw-review-body">
       ${externalLink(pr.url, "Link--primary pw-review-title", pr.title, pr.title)}
@@ -167,7 +320,7 @@ function reviewCard(pr, settings, fresh) {
       ${!back && pr.since_review_url
         ? html`<div class="pw-meta">${externalLink(pr.since_review_url, "pw-since", html`${icon("git-compare")} Changes since your review`)}</div>`
         : ""}
-      ${wait ? html`<div class="pw-wait">${icon("clock")} ${wait}</div>` : ""}
+      ${pr.my_threads ? html`<div class="pw-meta">${threadStatus(pr)}</div>` : ""}
       ${checksCell(pr)}
     </div>
     ${snoozeMenu(pr)}
@@ -177,17 +330,35 @@ function reviewCard(pr, settings, fresh) {
 function sizeLabel(pr) {
   if (pr.additions === null || pr.additions === undefined) return "";
   const files = `${pr.changed_files} ${pr.changed_files === 1 ? "file" : "files"}`;
+  const quick = isQuick(pr)
+    ? html` <span class="Label Label--success pw-quick" title="Under ${QUICK_LINES} changed lines and at most ${QUICK_FILES} files">Quick</span>`
+    : "";
   return html`<span class="pw-size" title="${pr.additions} lines added, ${pr.deletions} removed, ${files} changed"
     >${icon("file-diff")} <span class="pw-additions">+${pr.additions}</span> <span class="pw-deletions">−${pr.deletions}</span> · ${files}</span
-  >`;
+  >${quick}`;
+}
+
+function threadStatus(pr) {
+  const threads = pr.my_threads;
+  if (!threads) return "";
+  if (threads.resolved === threads.total) {
+    return html`<span class="pw-threads pw-threads--done">${icon("check")} All ${threads.total} of your threads resolved</span>`;
+  }
+  const answered = threads.answered ? html` · <strong>${threads.answered} answered</strong>` : "";
+  const text = html`${icon("comment-discussion")} ${threads.resolved} of ${threads.total} of your threads resolved${answered}`;
+  const hint = threads.answered ? "Open the first answered thread" : "Open the first unresolved thread";
+  return threads.open_url ? externalLink(threads.open_url, "pw-threads", text, hint) : html`<span class="pw-threads">${text}</span>`;
 }
 
 function backReasons(pr) {
+  return html`<span class="pw-requester">${icon("person")} ${pr.author}</span> ${backNews(pr)}`;
+}
+
+function backNews(pr) {
   const commits = pr.since_review_url
     ? externalLink(pr.since_review_url, "pw-since", html`${icon("git-compare")} New commits since your review`)
     : html`<span>${icon("git-compare")} New commits since your review</span>`;
-  return html`<span class="pw-requester">${icon("person")} ${pr.author}</span>
-    ${pr.back_commits ? commits : ""}
+  return html`${pr.back_commits ? commits : ""}
     ${pr.back_reply_from
       ? externalLink(pr.back_reply_url, "pw-reply", html`${icon("reply")} ${pr.back_reply_from} replied ${relativeTime(pr.back_reply_at)}`)
       : ""}`;
@@ -215,16 +386,8 @@ function blankslate(state) {
 }
 
 function groupBox(group, settings, ui) {
-  const box = {
-    key: group.key,
-    title: group.title,
-    count: group.prs.length,
-    className: `pw-group pw-group--${group.key}`,
-    open: ui.open[group.key] ?? true,
-    extra: freshCount(group.prs, ui),
-  };
   return collapsibleBox(
-    box,
+    groupBoxSpec(group, ui),
     html`<div class="Box-row pw-row pw-row--head" aria-hidden="true">
         <span>Pull request</span><span>Reviewers</span><span>Checks</span><span></span>
       </div>
@@ -314,21 +477,30 @@ function reviewerLabel(reviewer, settings, pr) {
 }
 
 function requestedBy(pr, settings) {
-  const waited = daysSince(pr.requested_me_at);
-  const stale = waited !== null && waited >= settings.stale_review_days;
-  return html`<span class="pw-requester">${icon("person")} ${pr.author}</span>
-    ${pr.requested_teams.length
-      ? html`<span class="Label Label--secondary" title="Requested from your team">${icon("people")} ${pr.requested_teams.join(", ")}</span>`
-      : ""}
-    ${pr.requested_me_at
-      ? html`<span class="${stale ? "pw-stale" : ""}" title="Requested ${formatDateTime(pr.requested_me_at)}"
-          >${icon("clock")} ${relativeTime(pr.requested_me_at)}</span
-        >`
-      : ""}`;
+  return html`<span class="pw-requester">${icon("person")} ${pr.author}</span> ${teamLabel(pr)} ${waitingSince(pr, settings)}`;
 }
 
-export const isFailing = (check) => FAILED.has(check.state) && !check.ignored;
-const isIgnored = (check) => FAILED.has(check.state) && check.ignored;
+function teamLabel(pr) {
+  if (!pr.requested_teams.length) return "";
+  return html`<span class="Label Label--secondary" title="Requested from your team">${icon("people")} ${pr.requested_teams.join(", ")}</span>`;
+}
+
+function waitingSince(pr, settings) {
+  if (pr.action === SENT_GROUP) {
+    return pr.review_at
+      ? html`<span title="You requested changes ${formatDateTime(pr.review_at)}">${icon("clock")} ${relativeTime(pr.review_at)}</span>`
+      : "";
+  }
+  if (!pr.requested_me_at) return "";
+  const waited = daysSince(pr.requested_me_at);
+  const stale = waited !== null && waited >= settings.stale_review_days;
+  return html`<span class="${stale ? "pw-stale" : ""}" title="Requested ${formatDateTime(pr.requested_me_at)}"
+    >${icon("clock")} ${relativeTime(pr.requested_me_at)}</span
+  >`;
+}
+
+export const isFailing = (check) => FAILED.has(check.state) && !check.ignored && !check.by_author;
+const isIgnored = (check) => FAILED.has(check.state) && (check.ignored || check.by_author);
 
 const CHECKS_EXPECTED_MS = 5 * 60_000;
 
@@ -353,11 +525,12 @@ function checkLabel(pr, check) {
   const ignored = isIgnored(check);
   const style = pending ? "Label--accent pw-pending" : ignored ? "Label--secondary pw-ignored" : "Label--danger";
   const content = html`${icon(pending ? "dot-fill" : ignored ? "skip" : "x")} ${check.name}`;
-  const title = ignored ? `${check.name}: ${check.state}, ignored until the next push` : `${check.name}: ${check.state}`;
+  const who = check.by_author && !check.ignored ? " by the author" : "";
+  const title = ignored ? `${check.name}: ${check.state}, ignored${who} until the next push` : `${check.name}: ${check.state}`;
   const label = check.url
     ? externalLink(check.url, `Label ${style}`, content, title)
     : html`<span class="Label ${style}" title="${title}">${content}</span>`;
-  if (pending) return label;
+  if (pending || (who && pr.role !== "author")) return label;
   const [action, glyph, hint] = ignored
     ? ["unignore", "undo", `Count ${check.name} as failing again`]
     : ["ignore", "skip", `Ignore this ${check.name} failure until the next push`];

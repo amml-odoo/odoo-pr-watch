@@ -2,7 +2,7 @@ import { isIdle, visibleGroups } from "./views.js";
 import { daysSince } from "./time.js";
 
 const FAILED = new Set(["failure", "error", "cancelled"]);
-const TITLES = { to_review: "Reviews to do", back: "Back to you after your review" };
+const TITLES = { to_review: "Reviews to do", back: "Back to you after your review", sent_changes: "Changes you requested" };
 const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
 
 const shortLabel = (pr) => `${pr.repo.split("/").pop()}#${pr.number}`;
@@ -18,11 +18,12 @@ function waitingOn(pr) {
 }
 
 const DETAILS = {
-  failing: (pr) => pr.checks.filter((check) => FAILED.has(check.state) && !check.ignored).map((check) => check.name).join(", "),
+  failing: (pr) => pr.checks.filter((check) => FAILED.has(check.state) && !check.ignored && !check.by_author).map((check) => check.name).join(", "),
   changes: (pr) => pr.reviewers.filter((reviewer) => reviewer.state === "changes").map((reviewer) => reviewer.login).join(", "),
   reply: (pr) => pr.reply_from,
   waiting: waitingOn,
   to_review: (pr) => `from ${pr.author}`,
+  sent_changes: (pr) => `waiting on ${pr.author}`,
   back: (pr) => [pr.back_commits && "new commits", pr.back_reply_from && `${pr.back_reply_from} replied`].filter(Boolean).join(", "),
 };
 

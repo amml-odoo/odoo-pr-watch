@@ -5,7 +5,7 @@ import pytest
 from factories import search_node
 
 from prwatch.github import GitHubClient, GitHubError, parse_check, parse_pull_request
-from prwatch.models import BackToYou, CheckState, MyReview, Reply, Reviewer, ReviewerState, Role
+from prwatch.models import BackToYou, CheckState, MyReview, MyThreads, Reply, Reviewer, ReviewerState, Role
 
 
 @pytest.mark.parametrize(
@@ -281,3 +281,42 @@ def test_back_to_you_after_new_commits_or_an_author_reply(sha, extra, expected):
 def test_back_to_you_needs_a_review_of_mine():
     node = reply_node(comments={"nodes": [comment("bob", "2026-12-17T08:00:00Z")]})
     assert parse_pull_request(node, Role.REVIEWED, "me").back_to_you is None
+
+
+def test_reviewed_pull_request_knows_when_you_requested_changes():
+    node = search_node(latestOpinionatedReviews={"nodes": [{"state": "CHANGES_REQUESTED", "author": {"login": "me"}}]})
+    assert parse_pull_request(node, Role.REVIEWED, "me").requested_changes is True
+    assert parse_pull_request(node, Role.REVIEWER, "me").requested_changes is False
+    other = search_node(
+        latestOpinionatedReviews={"nodes": [{"state": "CHANGES_REQUESTED", "author": {"login": "carol"}}]}
+    )
+    assert parse_pull_request(other, Role.REVIEWED, "me").requested_changes is False
+
+
+def started(login, resolved, latest_by, url):
+    return {
+        "isResolved": resolved,
+        "comments": {"nodes": [{"url": url, "author": {"login": login}}]},
+        "latest": {"nodes": [{"author": {"__typename": "User", "login": latest_by}, "createdAt": "x", "url": url}]},
+    }
+
+
+def test_reviewer_sees_what_happened_to_their_threads():
+    node = search_node(
+        reviewThreads={
+            "nodes": [
+                started("me", True, "bob", "https://t/1"),
+                started("me", False, "me", "https://t/2"),
+                started("me", False, "bob", "https://t/3"),
+                started("carol", False, "bob", "https://t/4"),
+            ]
+        }
+    )
+    assert parse_pull_request(node, Role.REVIEWED, "me").my_threads == MyThreads(3, 1, 1, "https://t/3")
+    assert parse_pull_request(node, Role.AUTHOR, "me").my_threads is None
+    assert parse_pull_request(search_node(), Role.REVIEWER, "me").my_threads is None
+
+
+def test_unanswered_threads_link_to_the_first_open_one():
+    node = search_node(reviewThreads={"nodes": [started("me", False, "me", "https://t/9")]})
+    assert parse_pull_request(node, Role.REVIEWER, "me").my_threads == MyThreads(1, 0, 0, "https://t/9")

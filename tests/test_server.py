@@ -90,7 +90,14 @@ def test_poll_then_state(base_url):
     ]
     assert pr["reviewers"][0]["login"] == "alice"
     assert [group["key"] for group in state["groups"]][:2] == ["conflict", "failing"]
-    assert state["settings"] == {"stale_review_days": 3, "stale_pr_days": 14, "review_queue": True, "theme": "auto"}
+    assert state["settings"] == {
+        "stale_review_days": 3,
+        "stale_pr_days": 14,
+        "review_queue": True,
+        "theme": "auto",
+        "layout": "author",
+        "review_order": "oldest",
+    }
 
 
 def test_snooze_and_unsnooze(base_url):

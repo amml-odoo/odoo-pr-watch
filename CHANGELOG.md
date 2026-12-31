@@ -3,6 +3,15 @@
 Each release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes are the section below. The
 dashboard's update banner links to that release.
 
+## Unreleased
+
+### Added
+- Ignoring a failed check on your own PR adds a note to its description so reviewers see it; undo or a push removes it.
+- Settings → Display → Review order: list small reviews first.
+
+### Fixed
+- "No checks reported" now waits 5 minutes from when the PR was opened, not from its last commit.
+
 ## 0.6.0 - 2026-12-28
 
 ### Added

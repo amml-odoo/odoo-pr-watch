@@ -15,6 +15,7 @@ GROUP_COLORS = {
     "merge": "\033[32m",
     "assign": "\033[33m",
     "to_review": "\033[34m",
+    "sent_changes": DIM,
     "running": "\033[34m",
     "draft": DIM,
     "waiting": "\033[36m",

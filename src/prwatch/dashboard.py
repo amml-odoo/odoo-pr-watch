@@ -34,5 +34,7 @@ def dashboard(store: Store, config: Config, now: datetime) -> dict[str, Any]:
             "stale_pr_days": config.stale_pr_days,
             "review_queue": bool(config.review_query or config.reviewed_query),
             "theme": config.theme,
+            "layout": config.layout,
+            "review_order": config.review_order,
         },
     }

@@ -19,6 +19,7 @@ export const api = {
   state: () => request("GET", "/api/state"),
   poll: () => request("POST", "/api/poll"),
   update: () => request("POST", "/api/update"),
+  dismissChangelog: () => request("POST", "/api/changelog/dismiss"),
   snooze: (id, days) => request("PUT", snoozePath(id), { days }),
   unsnooze: (id) => request("DELETE", snoozePath(id)),
   ignoreCheck: (id, check, ignored) =>

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="application-name" content="prwatch">
-  <title>PR watch</title>
+  <title>PR Watch</title>
   <link id="favicon" rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/vendor/primer-21.5.1.css">
   <link rel="stylesheet" href="/static/css/app.css">
@@ -13,7 +13,10 @@
 <body>
   <main class="pw-page">
     <div class="Subhead">
-      <h1 class="Subhead-heading">Pull requests</h1>
+      <div class="pw-title-row">
+        <h1 class="Subhead-heading">PR Watch</h1>
+        <div id="layout-switch" class="pw-segmented" role="group" aria-label="Layout" hidden></div>
+      </div>
       <div class="Subhead-actions pw-toolbar">
         <span id="poll-status" class="pw-status" aria-live="polite"></span>
         <button id="copy-summary" class="btn btn-sm" type="button">Copy summary</button>
@@ -22,6 +25,7 @@
       </div>
     </div>
     <div id="update" class="pw-flash" aria-live="polite"></div>
+    <div id="changelog" class="pw-changelog"></div>
     <div id="flash" class="pw-flash" role="alert"></div>
     <div id="layout" class="pw-layout">
       <div id="board"></div>

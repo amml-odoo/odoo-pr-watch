@@ -4,11 +4,13 @@ import subprocess
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from prwatch.marker import parse_marker, with_marker
 from prwatch.models import (
     BackToYou,
     Check,
     CheckState,
     MyReview,
+    MyThreads,
     PullRequest,
     Reply,
     Reviewer,
@@ -24,7 +26,7 @@ query($q: String!, $cursor: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        id number title url isDraft isCrossRepository mergeable mergeStateStatus reviewDecision
+        id number title url body isDraft isCrossRepository mergeable mergeStateStatus reviewDecision
         createdAt updatedAt baseRefName headRefName additions deletions changedFiles
         author { login }
         repository { nameWithOwner }
@@ -49,7 +51,7 @@ FOLLOW_UPS = {
     "THREADS": (
         """reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes {
           isResolved
-          comments(first: 1) { nodes { url } }
+          comments(first: 1) { nodes { url author { login } } }
           latest: comments(last: 1) { nodes { author { __typename login } createdAt url } }
         } }""",
         ("reviewThreads",),
@@ -141,11 +143,14 @@ class PullRequestSource(Protocol):
 
     def add_comment(self, pr_id: str, body: str) -> str: ...
 
+    def set_ignore_marker(self, repo: str, number: int, sha: str, checks: Sequence[str]) -> None: ...
+
 
 class GitHubClient:
     def __init__(self, executable: str = "gh", timeout: int = 120):
         self.executable = executable
         self.timeout = timeout
+        self._login: str | None = None
 
     def _api(self, *args: str) -> subprocess.CompletedProcess[str]:
         if not shutil.which(self.executable):
@@ -232,6 +237,21 @@ class GitHubClient:
     def add_comment(self, pr_id: str, body: str) -> str:
         data = self.graphql(ADD_COMMENT, {"subject": pr_id, "body": body})
         return data["addComment"]["commentEdge"]["node"]["url"]
+
+    def _checked(self, *args: str) -> str:
+        result = self._api(*args)
+        if result.returncode:
+            raise _error(result.stderr.strip() or f"gh exited with {result.returncode}")
+        return result.stdout
+
+    def set_ignore_marker(self, repo: str, number: int, sha: str, checks: Sequence[str]) -> None:
+        path = f"repos/{repo}/pulls/{number}"
+        if self._login is None:
+            self._login = self._checked("user", "--jq", ".login").strip()
+        body = self._checked(path, "--jq", '.body // ""').removesuffix("\n")
+        updated = with_marker(body, sha, checks, self._login)
+        if updated != body:
+            self._checked("-X", "PATCH", path, "-f", f"body={updated}", "--silent")
 
 
 def _compare_field(index: int, pr: PullRequest) -> str:
@@ -372,6 +392,24 @@ def back_to_you(node: dict[str, Any], review: MyReview | None, head_sha: str) ->
     return BackToYou(commits, reply) if commits or reply else None
 
 
+def my_threads(node: dict[str, Any], viewer: str) -> MyThreads | None:
+    mine = [
+        thread
+        for thread in node["reviewThreads"]["nodes"]
+        if thread["comments"]["nodes"] and (thread["comments"]["nodes"][0].get("author") or {}).get("login") == viewer
+    ]
+    if not mine:
+        return None
+    unresolved = [thread for thread in mine if not thread["isResolved"]]
+    answered = [
+        thread
+        for thread in unresolved
+        if thread["latest"]["nodes"] and _person(thread["latest"]["nodes"][0].get("author")) not in (None, viewer)
+    ]
+    first_open = next((thread["comments"]["nodes"][0]["url"] for thread in answered or unresolved), None)
+    return MyThreads(len(mine), len(mine) - len(unresolved), len(answered), first_open)
+
+
 def parse_pull_request(node: dict[str, Any], role: Role, viewer: str) -> PullRequest:
     commits = node["commits"]["nodes"]
     head_sha = commits[0]["commit"]["oid"] if commits else ""
@@ -416,4 +454,8 @@ def parse_pull_request(node: dict[str, Any], role: Role, viewer: str) -> PullReq
         changed_files=node["changedFiles"],
         my_review=review,
         back_to_you=back_to_you(node, review, head_sha) if role is Role.REVIEWED else None,
+        ignore_marker=parse_marker(node.get("body")),
+        my_threads=my_threads(node, viewer) if role is not Role.AUTHOR else None,
+        requested_changes=role is Role.REVIEWED
+        and any(reviewer.login == viewer and reviewer.state is ReviewerState.CHANGES for reviewer in reviewers),
     )

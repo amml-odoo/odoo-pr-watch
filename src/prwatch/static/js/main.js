@@ -5,12 +5,12 @@ import { initNudges } from "./nudge.js";
 import { initSettings } from "./settings.js";
 import { standupSummary } from "./summary.js";
 import { applyTheme, cachedTheme } from "./theme.js";
-import { attentionCount, board, pollStatus, punBox, reviewQueue, updateBanner } from "./views.js";
+import { attentionCount, board, changelogPanel, layoutSwitch, ownColumn, pollStatus, punBox, reviewQueue, reviewerBoard, updateBanner } from "./views.js";
 
 const REFRESH_MS = 30_000;
 const POLL_WATCH_MS = 1_000;
 const UPDATE_WATCH_MS = 2_000;
-const TITLE = "PR watch";
+const TITLE = "PR Watch";
 const OPEN_KEY = "prwatch.open";
 const SEEN_KEY = "prwatch.seen";
 const PUN_KEY = "prwatch.punHidden";
@@ -21,11 +21,13 @@ applyTheme(cachedTheme());
 const ui = { state: null, version: null, open: load(OPEN_KEY) ?? {}, seen: load(SEEN_KEY) };
 const elements = {
   layout: document.getElementById("layout"),
+  layoutSwitch: document.getElementById("layout-switch"),
   board: document.getElementById("board"),
   queue: document.getElementById("review-queue"),
   flash: document.getElementById("flash"),
   update: document.getElementById("update"),
   pun: document.getElementById("pun"),
+  changelog: document.getElementById("changelog"),
   status: document.getElementById("poll-status"),
   favicon: document.getElementById("favicon"),
   pollButton: document.getElementById("poll-now"),
@@ -72,6 +74,7 @@ function render() {
   syncSeen(state.prs);
   watchLeave(state.prs.flatMap((pr) => pr.reviewers.filter((reviewer) => !reviewer.is_team).map((reviewer) => reviewer.login)));
   elements.update.innerHTML = updateBanner(state.version);
+  elements.changelog.innerHTML = changelogPanel(state.changelog);
   const pun = punBox(state.pun, localStorage.getItem(PUN_KEY));
   if (elements.pun.dataset.text !== String(pun)) {
     elements.pun.innerHTML = pun;
@@ -79,9 +82,14 @@ function render() {
   }
   syncUpdateWatch();
   applyTheme(state.settings.theme);
-  elements.board.innerHTML = board(state, ui);
-  elements.queue.innerHTML = reviewQueue(state, ui);
+  const reviewer = state.settings.layout === "reviewer" && state.settings.review_queue;
+  elements.layoutSwitch.hidden = !state.settings.review_queue;
+  elements.layoutSwitch.innerHTML = layoutSwitch(reviewer ? "reviewer" : "author");
+  elements.board.innerHTML = reviewer ? reviewerBoard(state, ui) : board(state, ui);
+  elements.queue.innerHTML = reviewer ? ownColumn(state, ui) : reviewQueue(state, ui);
+  elements.queue.setAttribute("aria-label", reviewer ? "Your pull requests" : "Review requested from you");
   elements.layout.classList.toggle("pw-layout--queue", state.settings.review_queue);
+  elements.layout.classList.toggle("pw-layout--reviewer", reviewer);
   const count = attentionCount(state);
   document.title = count ? `(${count}) ${TITLE}` : TITLE;
   const favicon = count ? FAVICONS.attention : FAVICONS.idle;
@@ -193,7 +201,26 @@ elements.layout.addEventListener("click", (event) => {
   if (action === "nudge") nudges.open(findPr(pr), login, Number(waited));
 });
 
-elements.board.addEventListener(
+elements.changelog.addEventListener("click", (event) => {
+  if (event.target.closest("[data-action=dismiss-changelog]")) run(api.dismissChangelog);
+});
+
+elements.layoutSwitch.addEventListener("click", async (event) => {
+  const choice = event.target.closest("button[data-layout]")?.dataset.layout;
+  if (!choice || !ui.state || choice === ui.state.settings.layout) return;
+  const previous = ui.state.settings.layout;
+  ui.state.settings.layout = choice;
+  render();
+  try {
+    await api.saveSettings({ layout: choice });
+  } catch (error) {
+    ui.state.settings.layout = previous;
+    render();
+    showError(`Could not switch the layout: ${error.message}`);
+  }
+});
+
+elements.layout.addEventListener(
   "toggle",
   (event) => {
     const box = event.target;

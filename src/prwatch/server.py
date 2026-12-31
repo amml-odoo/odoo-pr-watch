@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from prwatch import __version__
+from prwatch import __version__, changelog
 from prwatch.clock import to_iso, utcnow
 from prwatch.config import Config, ConfigError
 from prwatch.dashboard import dashboard
@@ -35,6 +35,7 @@ MAX_NUDGE_LENGTH = 2000
 NUDGE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/nudge$")
 SNOOZE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/snooze$")
 IGNORE_PATH = re.compile(r"^/api/prs/(?P<pr_id>[^/]+)/ignored-checks$")
+CHANGELOG_SEEN = "changelog_seen"
 SETTINGS_PATH = re.compile(r"^/api/config$")
 
 
@@ -75,6 +76,7 @@ class App:
             ("GET", re.compile(r"^/api/state$"), self.state),
             ("POST", re.compile(r"^/api/poll$"), self.poll),
             ("POST", re.compile(r"^/api/update$"), self.update),
+            ("POST", re.compile(r"^/api/changelog/dismiss$"), self.dismiss_changelog),
             ("GET", SETTINGS_PATH, self.settings),
             ("PUT", SETTINGS_PATH, self.update_settings),
             ("POST", NUDGE_PATH, self.nudge),
@@ -86,7 +88,24 @@ class App:
     def state(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         version = self.updater.status() if self.updater else {"current": __version__, "latest": None}
         pun = self.puns.current() if self.puns and self.config.daily_pun == "on" else None
-        return dashboard(store, self.config, self.clock()) | {"polling": self.polling, "version": version, "pun": pun}
+        return dashboard(store, self.config, self.clock()) | {
+            "polling": self.polling,
+            "version": version,
+            "pun": pun,
+            "changelog": self.unseen_changes(store),
+        }
+
+    def unseen_changes(self, store: Store) -> list[dict[str, Any]]:
+        releases = changelog.load()
+        seen = store.meta(CHANGELOG_SEEN)
+        if seen is None:
+            seen = changelog.previous(releases, __version__) if store.has_polled() else __version__
+            store.set_meta(CHANGELOG_SEEN, seen)
+        return changelog.between(releases, seen, __version__)
+
+    def dismiss_changelog(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        store.set_meta(CHANGELOG_SEEN, __version__)
+        return self.state(store, params, body)
 
     def update(self, store: Store, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         if self.updater is None:
@@ -166,6 +185,12 @@ class App:
             raise HttpError(HTTPStatus.BAD_REQUEST, "check must be a name and ignored true or false")
         if not store.set_check_ignored(params["pr_id"], name, ignored):
             raise HttpError(HTTPStatus.NOT_FOUND, "No failed check with this name on the pull request's last commit")
+        try:
+            self.make_poller(self.config, store).share_ignores(params["pr_id"], name, ignored)
+        except GitHubError as exc:
+            raise HttpError(
+                HTTPStatus.BAD_GATEWAY, f"Saved here, but the pull request description could not be updated: {exc}"
+            ) from exc
         self.poll(store, params, body)
         return self.state(store, params, body)
 

@@ -15,6 +15,8 @@ DATA_DIR = _xdg_dir("XDG_DATA_HOME", ".local/share") / "prwatch"
 INSTALL_HINT = "Edit the config file, then run prwatch install."
 THEMES = {"auto": "Match system", "light": "Light", "dark": "Dark"}
 SWITCH = {"on": "Show", "off": "Hide"}
+REVIEW_ORDERS = {"oldest": "Oldest request first", "quick": "Quick reviews first"}
+LAYOUTS = {"author": "Your pull requests first", "reviewer": "Review requests first"}
 
 
 class ConfigError(ValueError):
@@ -98,10 +100,24 @@ class Config:
         section="Display",
         choices=THEMES,
     )
+    layout: str = setting(
+        "author",
+        "Layout",
+        "Review requests first gives reviews the main area, with your own pull requests in a compact side column.",
+        section="Display",
+        choices=LAYOUTS,
+    )
+    review_order: str = setting(
+        "oldest",
+        "Review order",
+        "Quick reviews first lists small requests (under 50 changed lines and at most 3 files) before the rest.",
+        section="Display",
+        choices=REVIEW_ORDERS,
+    )
     daily_pun: str = setting(
         "on",
         "Coding pun of the day",
-        "A small box in the right column with a programming joke, new each day.",
+        "A small box at the bottom of the side column with a programming joke, new each day.",
         section="Display",
         choices=SWITCH,
     )

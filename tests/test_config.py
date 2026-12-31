@@ -120,3 +120,17 @@ def test_theme_is_described_as_a_choice():
     assert theme["type"] == "choice"
     assert theme["choices"][0] == {"value": "auto", "label": "Match system"}
     assert {"value": "dark", "label": "Dark"} in theme["choices"]
+
+
+def test_layout_accepts_only_listed_choices():
+    assert Config.from_mapping({"layout": "reviewer"}).layout == "reviewer"
+    with pytest.raises(ConfigError) as error:
+        Config.from_mapping({"layout": "top"})
+    assert error.value.errors["layout"] == "must be one of author, reviewer"
+
+
+def test_review_order_accepts_only_listed_choices():
+    assert Config.from_mapping({"review_order": "quick"}).review_order == "quick"
+    with pytest.raises(ConfigError) as error:
+        Config.from_mapping({"review_order": "newest"})
+    assert error.value.errors["review_order"] == "must be one of oldest, quick"

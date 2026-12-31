@@ -51,7 +51,12 @@ uv run pytest -q
   edit a published migration.
 - Frontend: Primer CSS classes and variables, Octicons for icons, vanilla ES modules with no build step. Build
   markup with the `html` tagged template from `js/html.js`, which escapes values.
-- Add user-visible changes to the `## Unreleased` section of CHANGELOG.md.
+- Add changes to the `## Unreleased` section of CHANGELOG.md only when users can't spot them on the page: hidden
+  settings, behaviour on GitHub, notification or timing changes, fixes. Skip anything visible at a glance. After an
+  update the dashboard shows every release section since the version they had, and the GitHub Release uses the
+  same text. One short line per change, written for experienced developers. Show the section to the maintainer
+  for approval before committing.
+  Keep the `## X.Y.Z - date`, `### Added/Changed/Fixed` and `- item` shape; the dashboard parses it.
 - Settings are declared once in `config.py`; the Settings dialog renders from that metadata.
 
 ## Git

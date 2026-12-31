@@ -54,6 +54,7 @@ class FakeSource:
     behind: dict[str, int] = field(default_factory=dict)
     error: str | None = None
     comments: list[tuple[str, str]] = field(default_factory=list)
+    markers: list[tuple[str, int, str, tuple[str, ...]]] = field(default_factory=list)
     compared: list[list[tuple[str, str]]] = field(default_factory=list)
 
     def pull_requests(self, query: str, role: Role) -> list[PullRequest]:
@@ -71,6 +72,11 @@ class FakeSource:
     def behind_by(self, prs: Sequence[PullRequest]) -> dict[str, int]:
         self.compared.append([(pr.id, pr.head_ref) for pr in prs])
         return {pr.id: self.behind[pr.id] for pr in prs if pr.id in self.behind}
+
+    def set_ignore_marker(self, repo: str, number: int, sha: str, checks) -> None:
+        if self.error:
+            raise GitHubError(self.error)
+        self.markers.append((repo, number, sha, tuple(checks)))
 
     def add_comment(self, pr_id: str, body: str) -> str:
         if self.error:

@@ -41,6 +41,7 @@ class Action(StrEnum):
     ASSIGN = "assign"
     TO_REVIEW = "to_review"
     BACK = "back"
+    SENT_CHANGES = "sent_changes"
     REVIEWED = "reviewed"
     RUNNING = "running"
     DRAFT = "draft"
@@ -63,6 +64,7 @@ GROUPS: tuple[Group, ...] = (
     Group(Action.ASSIGN, "Assign a reviewer", True),
     Group(Action.TO_REVIEW, "Review requested from you", True),
     Group(Action.BACK, "Back to you", True),
+    Group(Action.SENT_CHANGES, "Changes requested", False),
     Group(Action.RUNNING, "Checks running", False),
     Group(Action.DRAFT, "Drafts", False),
     Group(Action.WAITING, "Waiting for review", False),
@@ -76,6 +78,7 @@ class Check:
     state: CheckState
     url: str | None = None
     ignored: bool = False
+    by_author: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,21 @@ class Reply:
     login: str
     at: str
     url: str
+
+
+@dataclass(frozen=True)
+class MyThreads:
+    total: int
+    resolved: int
+    answered: int
+    open_url: str | None = None
+
+
+@dataclass(frozen=True)
+class IgnoreMarker:
+    sha: str
+    checks: tuple[str, ...]
+    by: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +169,9 @@ class PullRequest:
     changed_files: int = 0
     my_review: MyReview | None = None
     back_to_you: BackToYou | None = None
+    requested_changes: bool = False
+    ignore_marker: IgnoreMarker | None = None
+    my_threads: MyThreads | None = None
 
     @property
     def since_review_url(self) -> str | None:
