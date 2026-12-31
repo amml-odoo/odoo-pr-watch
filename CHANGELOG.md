@@ -3,7 +3,7 @@
 Each release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes are the section below. The
 dashboard's update banner links to that release.
 
-## Unreleased
+## 0.7.0 - 2026-12-31
 
 ### Added
 - Ignoring a failed check on your own PR adds a note to its description so reviewers see it; undo or a push removes it.
