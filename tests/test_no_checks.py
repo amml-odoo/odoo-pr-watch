@@ -32,6 +32,25 @@ def test_push_time_is_kept_and_raised_to_the_previous_poll_on_a_new_commit(polle
     assert head_at(store) == previous_poll
 
 
+def test_push_time_is_never_before_the_pull_request_was_opened(poller, source, store, clock):
+    opened = to_iso(clock.now)
+    source.authored = [make_pr(checks=(), head_at="2026-12-01T00:00:00Z", created_at=opened)]
+    poller.poll()
+    assert head_at(store) == opened
+    clock.advance(minutes=10)
+    poller.poll()
+    assert head_at(store) == opened
+
+
+def test_push_time_stored_before_the_fix_is_raised_to_the_opening_time(poller, source, store, clock):
+    source.authored = [make_pr(head_at="2026-12-01T00:00:00Z", created_at="")]
+    poller.poll()
+    assert head_at(store) == "2026-12-01T00:00:00Z"
+    source.authored = [make_pr(head_at="2026-12-01T00:00:00Z", created_at="2026-12-17T08:00:00Z")]
+    poller.poll()
+    assert head_at(store) == "2026-12-17T08:00:00Z"
+
+
 def test_polls_quickly_while_a_fresh_push_has_no_checks(poller, source, clock):
     source.authored = [make_pr(checks=(), head_at=to_iso(START))]
     poller.poll()

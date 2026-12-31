@@ -404,10 +404,12 @@ def _change_log(previous: Any, current: str, state: dict[str, Any], now: str) ->
 
 def _pushed_at(pr: PullRequest, previous: Any) -> str:
     if previous is None:
-        return pr.head_at
-    if previous["head_sha"] == pr.head_sha:
-        return previous["head_at"] or pr.head_at
-    return max(pr.head_at, previous["last_seen"] or "")
+        pushed = pr.head_at
+    elif previous["head_sha"] == pr.head_sha:
+        pushed = previous["head_at"] or pr.head_at
+    else:
+        pushed = max(pr.head_at, previous["last_seen"] or "")
+    return max(pushed, pr.created_at) if pushed else pushed
 
 
 def _saved_branch(row: Any) -> PullRequest:
